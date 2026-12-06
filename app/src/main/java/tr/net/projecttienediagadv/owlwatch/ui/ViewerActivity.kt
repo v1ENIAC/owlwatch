@@ -186,6 +186,28 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         binding = ActivityViewerBinding.inflate(layoutInflater)
         setContentView(binding.root)
 
+        WindowInsetsHelper.applySystemBarInsets(
+            view = binding.viewerSetupHeader,
+            applyTop = true,
+            applyBottom = false
+        )
+        WindowInsetsHelper.applySystemBarInsets(
+            view = binding.viewerConnectFooter,
+            applyTop = false,
+            applyBottom = true,
+            includeIme = true
+        )
+        WindowInsetsHelper.applySystemBarInsets(
+            view = binding.topTelemetryBar,
+            applyTop = true,
+            applyBottom = false
+        )
+        WindowInsetsHelper.applySystemBarInsets(
+            view = binding.viewerBottomDockContainer,
+            applyTop = false,
+            applyBottom = true
+        )
+
         preferences = OwlwatchPreferences(this)
         selectedMode = parseModeExtra(intent.getStringExtra(EXTRA_BROADCAST_MODE))
 
@@ -615,12 +637,12 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         if (fullscreen) {
             enterImmersiveMode()
             binding.topTelemetryBar.visibility = View.GONE
-            binding.bottomControlBar.visibility = View.GONE
+            binding.viewerBottomDockContainer.visibility = View.GONE
             binding.btnExitFullscreen.visibility = View.VISIBLE
         } else {
             exitImmersiveMode()
             binding.topTelemetryBar.visibility = View.VISIBLE
-            binding.bottomControlBar.visibility = View.VISIBLE
+            binding.viewerBottomDockContainer.visibility = View.VISIBLE
             binding.btnExitFullscreen.visibility = View.GONE
         }
         renderAudioAndControlStates()

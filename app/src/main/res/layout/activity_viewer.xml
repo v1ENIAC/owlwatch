@@ -19,6 +19,7 @@
 
         <!-- Üst Çubuk: Geri + Yayına Bağlan + Ayarlar -->
         <LinearLayout
+            android:id="@+id/viewerSetupHeader"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
@@ -68,8 +69,8 @@
             android:clipToPadding="false"
             android:fillViewport="true"
             android:paddingHorizontal="20dp"
-            android:paddingTop="16dp"
-            android:paddingBottom="20dp">
+            android:paddingTop="14dp"
+            android:paddingBottom="18dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -199,7 +200,7 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="18dp"
+                    android:layout_marginTop="16dp"
                     android:background="@drawable/bg_card_dark"
                     android:orientation="vertical"
                     android:padding="16dp">
@@ -400,13 +401,14 @@
 
         <!-- Sabit Alt Zümrüt CTA: Bağlan -->
         <LinearLayout
+            android:id="@+id/viewerConnectFooter"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@color/owl_oled"
             android:orientation="vertical"
             android:paddingHorizontal="20dp"
-            android:paddingTop="12dp"
-            android:paddingBottom="20dp">
+            android:paddingTop="10dp"
+            android:paddingBottom="16dp">
 
             <View
                 android:layout_width="match_parent"
@@ -417,7 +419,7 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnConnectStream"
                 android:layout_width="match_parent"
-                android:layout_height="56dp"
+                android:layout_height="54dp"
                 android:text="@string/action_connect"
                 android:textColor="@color/owl_text_on_accent"
                 android:textSize="15sp"
@@ -600,94 +602,100 @@
             app:layout_constraintTop_toTopOf="parent"
             app:tint="#FFFFFF" />
 
-        <!-- Alt Cam Efektli 6 Butonlu Kontrol Çubuğu -->
-        <LinearLayout
-            android:id="@+id/bottomControlBar"
+        <!-- Alt Cam Efektli 6 Butonlu Kontrol Çubuğu Kapsayıcısı (Navigasyon Çubuğu Insets Korumalı) -->
+        <FrameLayout
+            android:id="@+id/viewerBottomDockContainer"
             android:layout_width="0dp"
             android:layout_height="wrap_content"
-            android:layout_marginHorizontal="14dp"
-            android:layout_marginBottom="22dp"
-            android:background="@drawable/bg_dock_glass"
-            android:gravity="center"
-            android:orientation="horizontal"
-            android:paddingHorizontal="10dp"
-            android:paddingVertical="10dp"
+            android:paddingHorizontal="14dp"
+            android:paddingBottom="16dp"
             app:layout_constraintBottom_toBottomOf="parent"
             app:layout_constraintEnd_toEndOf="parent"
             app:layout_constraintStart_toStartOf="parent">
 
-            <!-- 1. Mikrofon -->
-            <ImageButton
-                android:id="@+id/btnControlMic"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/viewer_control_mic"
-                android:padding="12dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_mic" />
+            <LinearLayout
+                android:id="@+id/bottomControlBar"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_dock_glass"
+                android:gravity="center"
+                android:orientation="horizontal"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="10dp">
 
-            <!-- 2. Kulaklık -->
-            <ImageButton
-                android:id="@+id/btnControlHeadphones"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/viewer_control_headphones"
-                android:padding="12dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_headphones" />
+                <!-- 1. Mikrofon -->
+                <ImageButton
+                    android:id="@+id/btnControlMic"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/viewer_control_mic"
+                    android:padding="12dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_mic" />
 
-            <!-- 3. Flaş -->
-            <ImageButton
-                android:id="@+id/btnControlFlash"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/viewer_control_flash"
-                android:padding="12dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_flash" />
+                <!-- 2. Kulaklık -->
+                <ImageButton
+                    android:id="@+id/btnControlHeadphones"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/viewer_control_headphones"
+                    android:padding="12dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_headphones" />
 
-            <!-- 4. Ekran Döndür (90°) -->
-            <ImageButton
-                android:id="@+id/btnControlRotate"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/viewer_control_rotate"
-                android:padding="12dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_rotate" />
+                <!-- 3. Flaş -->
+                <ImageButton
+                    android:id="@+id/btnControlFlash"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/viewer_control_flash"
+                    android:padding="12dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_flash" />
 
-            <!-- 5. Tam Ekran -->
-            <ImageButton
-                android:id="@+id/btnControlFullscreen"
-                android:layout_width="0dp"
-                android:layout_height="48dp"
-                android:layout_weight="1"
-                android:background="?attr/selectableItemBackgroundBorderless"
-                android:contentDescription="@string/viewer_control_fullscreen"
-                android:padding="12dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_fullscreen" />
+                <!-- 4. Ekran Döndür (90°) -->
+                <ImageButton
+                    android:id="@+id/btnControlRotate"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/viewer_control_rotate"
+                    android:padding="12dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_rotate" />
 
-            <!-- 6. Kırmızı Yayın Kapatma Tuşu -->
-            <ImageButton
-                android:id="@+id/btnControlDisconnect"
-                android:layout_width="48dp"
-                android:layout_height="48dp"
-                android:layout_marginStart="4dp"
-                android:background="@drawable/bg_btn_red_circle"
-                android:contentDescription="@string/viewer_control_disconnect"
-                android:padding="12dp"
-                android:scaleType="centerInside"
-                android:src="@drawable/ic_phone_off" />
-        </LinearLayout>
+                <!-- 5. Tam Ekran -->
+                <ImageButton
+                    android:id="@+id/btnControlFullscreen"
+                    android:layout_width="0dp"
+                    android:layout_height="48dp"
+                    android:layout_weight="1"
+                    android:background="?attr/selectableItemBackgroundBorderless"
+                    android:contentDescription="@string/viewer_control_fullscreen"
+                    android:padding="12dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_fullscreen" />
+
+                <!-- 6. Kırmızı Yayın Kapatma Tuşu -->
+                <ImageButton
+                    android:id="@+id/btnControlDisconnect"
+                    android:layout_width="48dp"
+                    android:layout_height="48dp"
+                    android:layout_marginStart="4dp"
+                    android:background="@drawable/bg_btn_red_circle"
+                    android:contentDescription="@string/viewer_control_disconnect"
+                    android:padding="12dp"
+                    android:scaleType="centerInside"
+                    android:src="@drawable/ic_phone_off" />
+            </LinearLayout>
+        </FrameLayout>
 
     </androidx.constraintlayout.widget.ConstraintLayout>
 

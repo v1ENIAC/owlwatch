@@ -3,7 +3,8 @@
     <string name="app_name">Owlwatch</string>
     <string name="app_brand_upper">OWLWATCH</string>
     <string name="app_subtitle">Gizli &amp; Güvenli Mobil Kamera Sistemi</string>
-    <string name="home_version_badge">v0.3.0 • Android APK Hazır</string>
+    <string name="home_version_badge">v0.5.0 • Android APK Hazır</string>
+    <string name="home_version_badge_dynamic">v%1$s • Android APK Hazır</string>
 
     <!-- Ana Ekran Kartları -->
     <string name="home_card_broadcast_title">Yayınla</string>
@@ -201,4 +202,14 @@
     <string name="settings_current_version">Mevcut Sürüm: v%1$s</string>
     <string name="settings_btn_check_update">Güncellemeleri Denetle</string>
     <string name="settings_update_placeholder_status">OTA güncelleme arayüzü hazır (Faz 5 modülü bağlandığında uzaktan denetim etkinleşecektir). Sürüm: v%1$s.</string>
+    <string name="settings_ota_pair_required">Güncelleme için önce Yayınla → Uzaktan → TieneDiaga Panel Eşleştirme bölümünden 6 haneli kod ile cihazınızı eşleştirin.</string>
+    <string name="settings_ota_checking">Güncellemeler kontrol ediliyor…</string>
+    <string name="settings_ota_up_to_date">Uygulama güncel (v%1$s).</string>
+    <string name="settings_ota_downloading">Yeni sürüm bulundu: v%1$s. İndiriliyor ve doğrulanıyor…</string>
+    <string name="settings_ota_verified_installing">v%1$s SHA-256 ve imza doğrulandı. Kurulum başlatılıyor…</string>
+    <string name="settings_ota_rejected">Güncelleme güvenlik nedeniyle reddedildi (%1$s): %2$s</string>
+    <string name="settings_ota_server_pat_missing">Sunucu güncelleme deposu erişim anahtarı (PAT) henüz yapılandırılmamış. Lütfen yöneticiye bildirin.</string>
+    <string name="settings_ota_token_invalid">Cihaz eşleştirme jetonu geçersiz veya süresi dolmuş. Yayınla → Uzaktan bölümünden yeniden eşleştirin.</string>
+    <string name="settings_ota_failed">Güncelleme kontrolü başarısız: %1$s</string>
+    <string name="settings_ota_unknown_error">Bilinmeyen hata</string>
 </resources>

@@ -113,6 +113,12 @@ class OtaUpdateManager(
             if (status == HttpsURLConnection.HTTP_NOT_MODIFIED) {
                 return UpdateCheckResult.NotModified(responseEtag ?: previousEtag)
             }
+            if (status == 503) {
+                throw IOException("Sunucuda GitHub güncelleme anahtarı (OWLWATCH_GITHUB_PAT) henüz tanımlı değil.")
+            }
+            if (status == 401 || status == 403) {
+                throw SecurityException("Cihaz eşleştirmesi geçersiz veya süresi dolmuş. Lütfen panelden yeniden eşleştirin.")
+            }
             if (status !in 200..299) {
                 throw IOException("OTA sürüm kontrolü başarısız: HTTP $status")
             }
@@ -164,6 +170,20 @@ class OtaUpdateManager(
 
         val shaResult = try {
             val status = conn.responseCode
+            if (status == 503) {
+                deleteQuietly(targetFile)
+                return OtaVerificationResult.Rejected(
+                    RejectionCode.IO_ERROR,
+                    "Sunucuda GitHub güncelleme anahtarı (OWLWATCH_GITHUB_PAT) henüz tanımlı değil."
+                )
+            }
+            if (status == 401 || status == 403) {
+                deleteQuietly(targetFile)
+                return OtaVerificationResult.Rejected(
+                    RejectionCode.IO_ERROR,
+                    "Cihaz eşleştirmesi geçersiz veya süresi dolmuş. Lütfen panelden yeniden eşleştirin."
+                )
+            }
             if (status !in 200..299) {
                 deleteQuietly(targetFile)
                 return OtaVerificationResult.Rejected(

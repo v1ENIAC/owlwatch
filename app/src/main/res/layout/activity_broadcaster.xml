@@ -18,6 +18,7 @@
 
         <!-- Üst Çubuk: Geri + Yayın Başlat + Ayarlar -->
         <LinearLayout
+            android:id="@+id/broadcasterSetupHeader"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:gravity="center_vertical"
@@ -68,8 +69,8 @@
             android:clipToPadding="false"
             android:fillViewport="true"
             android:paddingHorizontal="20dp"
-            android:paddingTop="16dp"
-            android:paddingBottom="20dp">
+            android:paddingTop="14dp"
+            android:paddingBottom="18dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -199,7 +200,7 @@
                 <TextView
                     android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="20dp"
+                    android:layout_marginTop="18dp"
                     android:letterSpacing="0.08"
                     android:text="@string/section_broadcast_camera"
                     android:textAllCaps="true"
@@ -210,7 +211,7 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="10dp"
+                    android:layout_marginTop="8dp"
                     android:background="@drawable/bg_card_dark"
                     android:orientation="horizontal"
                     android:padding="4dp">
@@ -248,7 +249,7 @@
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:layout_marginTop="18dp"
+                    android:layout_marginTop="16dp"
                     android:background="@drawable/bg_card_dark"
                     android:orientation="vertical"
                     android:padding="16dp">
@@ -356,7 +357,7 @@
                         <EditText
                             android:id="@+id/etRemotePin"
                             android:layout_width="match_parent"
-                            android:layout_height="52dp"
+                            android:layout_height="50dp"
                             android:layout_marginTop="10dp"
                             android:background="@drawable/bg_input_dark"
                             android:gravity="center"
@@ -550,13 +551,14 @@
 
         <!-- Sabit Alt Amber CTA: Yayını Başlat -->
         <LinearLayout
+            android:id="@+id/broadcasterStartFooter"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:background="@color/owl_oled"
             android:orientation="vertical"
             android:paddingHorizontal="20dp"
-            android:paddingTop="12dp"
-            android:paddingBottom="20dp">
+            android:paddingTop="10dp"
+            android:paddingBottom="16dp">
 
             <View
                 android:layout_width="match_parent"
@@ -567,7 +569,7 @@
             <com.google.android.material.button.MaterialButton
                 android:id="@+id/btnStartBroadcast"
                 android:layout_width="match_parent"
-                android:layout_height="56dp"
+                android:layout_height="54dp"
                 android:text="@string/broadcaster_btn_start"
                 android:textColor="@color/owl_text_on_accent"
                 android:textSize="15sp"
@@ -586,61 +588,67 @@
         android:layout_height="match_parent"
         android:background="@color/owl_black"
         android:orientation="vertical"
-        android:paddingHorizontal="20dp"
-        android:paddingTop="18dp"
-        android:paddingBottom="24dp"
         android:visibility="gone">
 
         <!-- Üst Durum Hapı: Kırmızı Nokta YAYINDA + Mod + Kamera -->
         <LinearLayout
+            android:id="@+id/broadcasterActiveHeader"
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:background="@drawable/bg_card_dark"
-            android:gravity="center_vertical"
-            android:orientation="horizontal"
-            android:paddingHorizontal="16dp"
-            android:paddingVertical="12dp">
+            android:orientation="vertical"
+            android:paddingHorizontal="20dp"
+            android:paddingTop="14dp">
 
-            <View
-                android:layout_width="10dp"
-                android:layout_height="10dp"
-                android:background="@drawable/bg_dot_red" />
-
-            <TextView
-                android:layout_width="0dp"
+            <LinearLayout
+                android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:layout_marginStart="10dp"
-                android:layout_weight="1"
-                android:letterSpacing="0.08"
-                android:text="@string/broadcaster_live_badge"
-                android:textColor="@color/owl_text_primary"
-                android:textSize="12sp"
-                android:textStyle="bold" />
+                android:background="@drawable/bg_card_dark"
+                android:gravity="center_vertical"
+                android:orientation="horizontal"
+                android:paddingHorizontal="16dp"
+                android:paddingVertical="12dp">
 
-            <TextView
-                android:id="@+id/tvActiveModeBadge"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:background="@drawable/bg_input_dark"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="4dp"
-                android:text="@string/mode_remote"
-                android:textColor="@color/owl_amber"
-                android:textSize="11sp"
-                android:textStyle="bold" />
+                <View
+                    android:layout_width="10dp"
+                    android:layout_height="10dp"
+                    android:background="@drawable/bg_dot_red" />
 
-            <TextView
-                android:id="@+id/tvActiveCamBadge"
-                android:layout_width="wrap_content"
-                android:layout_height="wrap_content"
-                android:layout_marginStart="6dp"
-                android:background="@drawable/bg_input_dark"
-                android:paddingHorizontal="10dp"
-                android:paddingVertical="4dp"
-                android:text="@string/camera_rear"
-                android:textColor="@color/owl_text_secondary"
-                android:textSize="11sp"
-                android:textStyle="bold" />
+                <TextView
+                    android:layout_width="0dp"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="10dp"
+                    android:layout_weight="1"
+                    android:letterSpacing="0.08"
+                    android:text="@string/broadcaster_live_badge"
+                    android:textColor="@color/owl_text_primary"
+                    android:textSize="12sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvActiveModeBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:background="@drawable/bg_input_dark"
+                    android:paddingHorizontal="10dp"
+                    android:paddingVertical="4dp"
+                    android:text="@string/mode_remote"
+                    android:textColor="@color/owl_amber"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:id="@+id/tvActiveCamBadge"
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginStart="6dp"
+                    android:background="@drawable/bg_input_dark"
+                    android:paddingHorizontal="10dp"
+                    android:paddingVertical="4dp"
+                    android:text="@string/camera_rear"
+                    android:textColor="@color/owl_text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+            </LinearLayout>
         </LinearLayout>
 
         <!-- Canlı Telemetri & Bulut Durum Özeti -->
@@ -650,7 +658,7 @@
             android:layout_marginTop="12dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="4dp">
+            android:paddingHorizontal="24dp">
 
             <ImageView
                 android:id="@+id/ivActiveBattery"
@@ -676,7 +684,7 @@
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
             android:layout_marginTop="4dp"
-            android:paddingHorizontal="4dp"
+            android:paddingHorizontal="24dp"
             android:text="@string/broadcaster_status_idle"
             android:textColor="@color/owl_text_secondary"
             android:textSize="11sp" />
@@ -688,7 +696,7 @@
             android:layout_marginTop="20dp"
             android:gravity="center_vertical"
             android:orientation="horizontal"
-            android:paddingHorizontal="4dp">
+            android:paddingHorizontal="24dp">
 
             <LinearLayout
                 android:layout_width="0dp"
@@ -734,7 +742,9 @@
             android:layout_height="0dp"
             android:layout_marginTop="14dp"
             android:layout_weight="1"
-            android:fillViewport="true">
+            android:clipToPadding="false"
+            android:fillViewport="true"
+            android:paddingHorizontal="20dp">
 
             <LinearLayout
                 android:layout_width="match_parent"
@@ -760,17 +770,25 @@
         </ScrollView>
 
         <!-- Sabit Alt Kırmızı Buton: Yayını Durdur -->
-        <com.google.android.material.button.MaterialButton
-            android:id="@+id/btnStopBroadcast"
+        <FrameLayout
+            android:id="@+id/broadcasterStopFooter"
             android:layout_width="match_parent"
-            android:layout_height="56dp"
-            android:layout_marginTop="12dp"
-            android:text="@string/broadcaster_btn_stop"
-            android:textColor="#FFFFFF"
-            android:textSize="15sp"
-            android:textStyle="bold"
-            app:backgroundTint="@color/owl_red"
-            app:cornerRadius="18dp" />
+            android:layout_height="wrap_content"
+            android:paddingHorizontal="20dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="18dp">
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnStopBroadcast"
+                android:layout_width="match_parent"
+                android:layout_height="54dp"
+                android:text="@string/broadcaster_btn_stop"
+                android:textColor="#FFFFFF"
+                android:textSize="15sp"
+                android:textStyle="bold"
+                app:backgroundTint="@color/owl_red"
+                app:cornerRadius="18dp" />
+        </FrameLayout>
     </LinearLayout>
 
 </FrameLayout>

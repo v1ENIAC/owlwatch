@@ -6,6 +6,7 @@ import android.view.View
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
+import androidx.core.view.WindowCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -47,8 +48,21 @@ class SettingsActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         binding = ActivitySettingsBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        WindowInsetsHelper.applySystemBarInsets(
+            view = binding.settingsTopBar,
+            applyTop = true,
+            applyBottom = false
+        )
+        WindowInsetsHelper.applySystemBarInsets(
+            view = binding.settingsContentContainer,
+            applyTop = false,
+            applyBottom = true,
+            extraBottomDp = 24
+        )
 
         preferences = OwlwatchPreferences(this)
         backgroundImageManager = BackgroundImageManager(this)
@@ -281,16 +295,16 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun runOtaUpdateCheck() {
-        val bearerToken = preferences.memberBearerToken?.takeIf { it.isNotBlank() }
-            ?: SecureTokenStore(this).load()?.token
+        val bearerToken = SecureTokenStore(this).load()?.token?.takeIf { it.isNotBlank() }
+            ?: preferences.memberBearerToken?.takeIf { it.isNotBlank() }
+
         if (bearerToken.isNullOrBlank()) {
-            binding.tvUpdateStatus.text =
-                "Güncelleme için onaylı üye jetonu gerekli. https://projecttienediagadv.net.tr/uyeler/ üzerinden oturum açıp OwlWatch cihaz jetonu oluşturun."
+            binding.tvUpdateStatus.setText(R.string.settings_ota_pair_required)
             return
         }
 
         binding.btnCheckUpdate.isEnabled = false
-        binding.tvUpdateStatus.text = "Güncellemeler kontrol ediliyor..."
+        binding.tvUpdateStatus.setText(R.string.settings_ota_checking)
 
         uiScope.launch {
             try {
@@ -305,19 +319,21 @@ class SettingsActivity : AppCompatActivity() {
                 when (checkResult) {
                     is UpdateCheckResult.NotModified -> {
                         binding.tvUpdateStatus.text =
-                            "Uygulama güncel (v${BuildConfig.VERSION_NAME})."
+                            getString(R.string.settings_ota_up_to_date, BuildConfig.VERSION_NAME)
                     }
 
                     is UpdateCheckResult.UpToDate -> {
                         preferences.otaManifestEtag = checkResult.etag
                         binding.tvUpdateStatus.text =
-                            "Uygulama güncel (v${BuildConfig.VERSION_NAME})."
+                            getString(R.string.settings_ota_up_to_date, BuildConfig.VERSION_NAME)
                     }
 
                     is UpdateCheckResult.UpdateAvailable -> {
                         preferences.otaManifestEtag = checkResult.etag
-                        binding.tvUpdateStatus.text =
-                            "Yeni sürüm bulundu: v${checkResult.manifest.versionName}. İndiriliyor ve doğrulanıyor..."
+                        binding.tvUpdateStatus.text = getString(
+                            R.string.settings_ota_downloading,
+                            checkResult.manifest.versionName
+                        )
 
                         val verification = withContext(Dispatchers.IO) {
                             otaUpdateManager.downloadAndVerifyApk(
@@ -330,21 +346,43 @@ class SettingsActivity : AppCompatActivity() {
 
                         when (verification) {
                             is OtaVerificationResult.Verified -> {
-                                binding.tvUpdateStatus.text =
-                                    "v${checkResult.manifest.versionName} SHA-256 ve imza doğrulandı. Kurulum başlatılıyor..."
+                                binding.tvUpdateStatus.text = getString(
+                                    R.string.settings_ota_verified_installing,
+                                    checkResult.manifest.versionName
+                                )
                                 otaUpdateManager.launchSystemInstaller(this@SettingsActivity, verification)
                             }
 
                             is OtaVerificationResult.Rejected -> {
-                                binding.tvUpdateStatus.text =
-                                    "Güncelleme güvenlik nedeniyle reddedildi (${verification.code}): ${verification.reason}"
+                                binding.tvUpdateStatus.text = getString(
+                                    R.string.settings_ota_rejected,
+                                    verification.code.name,
+                                    verification.reason
+                                )
                             }
                         }
                     }
                 }
             } catch (err: Exception) {
-                binding.tvUpdateStatus.text =
-                    "Güncelleme kontrolü başarısız: ${err.message ?: "Bilinmeyen hata"}"
+                val rawMessage = err.message.orEmpty()
+                binding.tvUpdateStatus.text = when {
+                    rawMessage.contains("503") ||
+                        rawMessage.contains("PAT", ignoreCase = true) ||
+                        rawMessage.contains("GITHUB", ignoreCase = true) -> {
+                        getString(R.string.settings_ota_server_pat_missing)
+                    }
+
+                    rawMessage.contains("401") || rawMessage.contains("403") -> {
+                        getString(R.string.settings_ota_token_invalid)
+                    }
+
+                    else -> {
+                        getString(
+                            R.string.settings_ota_failed,
+                            rawMessage.ifBlank { getString(R.string.settings_ota_unknown_error) }
+                        )
+                    }
+                }
             } finally {
                 binding.btnCheckUpdate.isEnabled = true
             }

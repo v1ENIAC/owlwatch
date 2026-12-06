@@ -23,6 +23,7 @@ import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
+import androidx.core.view.WindowCompat
 import androidx.core.widget.ImageViewCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -113,8 +114,31 @@ class BroadcasterActivity : AppCompatActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        WindowCompat.setDecorFitsSystemWindows(window, false)
         binding = ActivityBroadcasterBinding.inflate(layoutInflater)
         setContentView(binding.root)
+
+        WindowInsetsHelper.applySystemBarInsets(
+            view = binding.broadcasterSetupHeader,
+            applyTop = true,
+            applyBottom = false
+        )
+        WindowInsetsHelper.applySystemBarInsets(
+            view = binding.broadcasterStartFooter,
+            applyTop = false,
+            applyBottom = true,
+            includeIme = true
+        )
+        WindowInsetsHelper.applySystemBarInsets(
+            view = binding.broadcasterActiveHeader,
+            applyTop = true,
+            applyBottom = false
+        )
+        WindowInsetsHelper.applySystemBarInsets(
+            view = binding.broadcasterStopFooter,
+            applyTop = false,
+            applyBottom = true
+        )
 
         preferences = OwlwatchPreferences(this)
         batteryTelemetryMonitor = BatteryTelemetryMonitor(applicationContext)
@@ -495,16 +519,8 @@ class BroadcasterActivity : AppCompatActivity() {
                             override fun onError(message: String, fatal: Boolean) {
                                 runOnUiThread {
                                     binding.tvActiveStreamStats.text = message
-                                    if (fatal) {
-                                        binding.tvCloudPairStatus.text = message
-                                        Toast.makeText(
-                                            this@BroadcasterActivity,
-                                            message,
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                        if (isBroadcasting) {
-                                            stopBroadcasting()
-                                        }
+                                    if (fatal && isBroadcasting) {
+                                        stopBroadcasting()
                                     }
                                 }
                             }
