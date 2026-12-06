@@ -1,6 +1,10 @@
 package tr.net.projecttienediagadv.owlwatch.ui
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.content.ClipData
+import android.content.ClipboardManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -10,13 +14,15 @@ import android.content.res.ColorStateList
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.view.Gravity
 import android.view.View
+import android.widget.ImageButton
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import androidx.core.view.WindowInsetsCompat
-import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.widget.ImageViewCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -36,18 +42,22 @@ import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetryMonitor
 import tr.net.projecttienediagadv.owlwatch.power.ThermalLevel
 import tr.net.projecttienediagadv.owlwatch.security.SecureTokenStore
 import tr.net.projecttienediagadv.owlwatch.service.BroadcasterForegroundService
+import java.net.Inet4Address
+import java.net.NetworkInterface
 import java.security.SecureRandom
 
 /**
- * Yayıncı ekranı:
- * - Seçilen yayın modu (Kapalı Ağ FHD / Uzaktan Bağlantı FHD / Bluetooth SD 0–5 FPS / Bluetooth HD 0–3 FPS)
- * - TieneDiaga Panel Eşleştirme kartı (6 haneli Pair Kodu → AndroidKeyStore şifreli Bearer jetonu)
- * - 6 haneli yerel eşleşme PIN / Oda Kodu üretimi ve gösterimi
- * - Bağlı izleyici sayısı ve canlı pil / sıcaklık telemetrisi
- * - Yayını Başlat / Durdur ([BroadcasterForegroundService] + [CloudFrameBroadcaster] / [ClosedNetworkTransport])
- * - OLED cihazlar için isteğe bağlı tam siyah (#000000) dokunmatik korumalı tasarruf perdesi
+ * Yayıncı ekranı (2 aşamalı: Kurulum -> Tam Siyah Önizlemesiz Aktif Yayın):
+ * - Bağlantı Modu: Bluetooth / Kapalı Devre / Uzaktan
+ * - Yayın Kamerası: Arka Kamera / Ön Kamera (`useFrontCamera: Boolean`)
+ * - Dinamik mod kartları: Gerçek eşleşmiş Bluetooth listesi, Kapalı Devre PIN,
+ *   Uzaktan PIN + IP:Port paylaşımı + TieneDiaga Panel Eşleştirme (`SecureTokenStore`)
+ * - Aktif yayın aşaması: Tam siyah `#000000` gizli ekran (sıfır kamera önizlemesi),
+ *   bağlı cihaz listesi ve `CloudFrameBroadcaster` + `BroadcasterForegroundService` + `ClosedNetworkTransport` yönetimi.
  */
 class BroadcasterActivity : AppCompatActivity() {
+
+    private data class ConnectedViewerRow(val id: Long, val name: String, val detail: String)
 
     private lateinit var binding: ActivityBroadcasterBinding
     private lateinit var preferences: OwlwatchPreferences
@@ -58,11 +68,13 @@ class BroadcasterActivity : AppCompatActivity() {
 
     private var closedNetworkTransport: ClosedNetworkTransport? = null
     private var cloudFrameBroadcaster: CloudFrameBroadcaster? = null
-    private var selectedMode: MainActivity.BroadcastMode = MainActivity.BroadcastMode.CLOSED_NETWORK
-    private var pairingPin: String = ""
+    private var selectedMode: MainActivity.BroadcastMode = MainActivity.BroadcastMode.REMOTE
+    private var useFrontCamera: Boolean = false
+    private var selectedBtDeviceName: String? = null
+    private var remoteEndpoint: String = ""
     private var isBroadcasting: Boolean = false
-    private var isOledCurtainActive: Boolean = false
-    private var connectedViewers: Int = 0
+
+    private val connectedViewerRows = mutableListOf<ConnectedViewerRow>()
 
     private var boundService: BroadcasterForegroundService? = null
     private var isServiceBound: Boolean = false
@@ -89,8 +101,7 @@ class BroadcasterActivity : AppCompatActivity() {
             val broadcasterService = localBinder.getService()
             boundService = broadcasterService
             isServiceBound = true
-            connectedViewers = broadcasterService.getActiveViewerCount()
-            renderViewerCount()
+            syncViewerCountFromService(broadcasterService.getActiveViewerCount())
             broadcasterService.getLatestBatteryTelemetry()?.let { renderTelemetry(it) }
         }
 
@@ -110,12 +121,20 @@ class BroadcasterActivity : AppCompatActivity() {
         secureTokenStore = SecureTokenStore(this)
         selectedMode = parseModeExtra(intent.getStringExtra(EXTRA_BROADCAST_MODE))
 
-        regeneratePairingPin()
+        remoteEndpoint = resolveLocalIpEndpoint()
+        binding.tvRemoteIp.text = remoteEndpoint
+
+        val defaultPin = String.format(java.util.Locale.US, "%04d", secureRandom.nextInt(10_000))
+        binding.etLocalPin.setText(defaultPin)
+        binding.etRemotePin.setText(defaultPin)
+
         setupUi()
-        renderModeHeader()
+        renderModeSelector()
+        renderCameraSelector()
         renderCloudPairingState()
-        renderViewerCount()
-        renderBroadcastButtonState()
+        loadPairedBluetoothDevices()
+        renderConnectedDevicesList()
+        renderStage()
     }
 
     override fun onStart() {
@@ -148,9 +167,40 @@ class BroadcasterActivity : AppCompatActivity() {
 
     private fun setupUi() {
         binding.btnBroadcasterBack.setOnClickListener { finish() }
+        binding.btnBroadcasterSettings.setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
 
-        binding.btnRefreshPin.setOnClickListener {
-            regeneratePairingPin()
+        binding.cardModeBt.setOnClickListener {
+            selectedMode = MainActivity.BroadcastMode.BLUETOOTH
+            renderModeSelector()
+            loadPairedBluetoothDevices()
+        }
+        binding.cardModeLocal.setOnClickListener {
+            selectedMode = MainActivity.BroadcastMode.CLOSED_NETWORK
+            renderModeSelector()
+        }
+        binding.cardModeRemote.setOnClickListener {
+            selectedMode = MainActivity.BroadcastMode.REMOTE
+            renderModeSelector()
+        }
+
+        binding.btnCameraRear.setOnClickListener {
+            useFrontCamera = false
+            renderCameraSelector()
+        }
+        binding.btnCameraFront.setOnClickListener {
+            useFrontCamera = true
+            renderCameraSelector()
+        }
+
+        binding.btnRefreshRemoteIp.setOnClickListener {
+            remoteEndpoint = resolveLocalIpEndpoint()
+            binding.tvRemoteIp.text = remoteEndpoint
+        }
+
+        binding.btnShareRemoteIp.setOnClickListener {
+            shareRemoteEndpoint()
         }
 
         binding.btnCloudPair.setOnClickListener {
@@ -165,23 +215,140 @@ class BroadcasterActivity : AppCompatActivity() {
             renderCloudPairingState()
         }
 
-        binding.btnToggleBroadcast.setOnClickListener {
-            if (isBroadcasting) {
-                stopBroadcasting()
-            } else {
-                startBroadcasting()
+        binding.btnStartBroadcast.setOnClickListener {
+            startBroadcasting()
+        }
+
+        binding.btnStopBroadcast.setOnClickListener {
+            stopBroadcasting()
+        }
+    }
+
+    private fun renderModeSelector() {
+        val amber = ContextCompat.getColor(this, R.color.owl_amber)
+        val muted = ContextCompat.getColor(this, R.color.owl_text_secondary)
+
+        fun styleCard(active: Boolean, card: View, icon: android.widget.ImageView, label: TextView) {
+            card.setBackgroundResource(if (active) R.drawable.bg_card_amber_active else R.drawable.bg_card_dark)
+            val tint = if (active) amber else muted
+            ImageViewCompat.setImageTintList(icon, ColorStateList.valueOf(tint))
+            label.setTextColor(tint)
+        }
+
+        styleCard(
+            selectedMode == MainActivity.BroadcastMode.BLUETOOTH,
+            binding.cardModeBt,
+            binding.ivModeBt,
+            binding.tvModeBt
+        )
+        styleCard(
+            selectedMode == MainActivity.BroadcastMode.CLOSED_NETWORK,
+            binding.cardModeLocal,
+            binding.ivModeLocal,
+            binding.tvModeLocal
+        )
+        styleCard(
+            selectedMode == MainActivity.BroadcastMode.REMOTE,
+            binding.cardModeRemote,
+            binding.ivModeRemote,
+            binding.tvModeRemote
+        )
+
+        binding.layoutConfigBluetooth.visibility =
+            if (selectedMode == MainActivity.BroadcastMode.BLUETOOTH) View.VISIBLE else View.GONE
+        binding.layoutConfigLocal.visibility =
+            if (selectedMode == MainActivity.BroadcastMode.CLOSED_NETWORK) View.VISIBLE else View.GONE
+        binding.layoutConfigRemote.visibility =
+            if (selectedMode == MainActivity.BroadcastMode.REMOTE) View.VISIBLE else View.GONE
+    }
+
+    private fun renderCameraSelector() {
+        val onAccent = ContextCompat.getColor(this, R.color.owl_text_on_accent)
+        val secondary = ContextCompat.getColor(this, R.color.owl_text_secondary)
+
+        if (!useFrontCamera) {
+            binding.btnCameraRear.setBackgroundResource(R.drawable.bg_btn_amber)
+            binding.btnCameraRear.setTextColor(onAccent)
+            binding.btnCameraFront.background = null
+            binding.btnCameraFront.setTextColor(secondary)
+        } else {
+            binding.btnCameraFront.setBackgroundResource(R.drawable.bg_btn_amber)
+            binding.btnCameraFront.setTextColor(onAccent)
+            binding.btnCameraRear.background = null
+            binding.btnCameraRear.setTextColor(secondary)
+        }
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun loadPairedBluetoothDevices() {
+        binding.containerBtDevices.removeAllViews()
+
+        val hasBtPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+
+        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val bonded = if (hasBtPermission) {
+            runCatching { btManager?.adapter?.bondedDevices.orEmpty() }.getOrDefault(emptySet())
+        } else {
+            emptySet()
+        }
+
+        if (bonded.isEmpty()) {
+            binding.tvBtDevicesEmpty.visibility = View.VISIBLE
+            return
+        }
+
+        binding.tvBtDevicesEmpty.visibility = View.GONE
+        val dp = resources.displayMetrics.density
+        bonded.forEach { device ->
+            val name = runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: device.address
+            if (selectedBtDeviceName == null) {
+                selectedBtDeviceName = name
             }
+            val selected = selectedBtDeviceName == name
+            val row = TextView(this).apply {
+                text = if (selected) "●  $name" else "○  $name"
+                textSize = 13f
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@BroadcasterActivity,
+                        if (selected) R.color.owl_amber else R.color.owl_text_primary
+                    )
+                )
+                setBackgroundResource(
+                    if (selected) R.drawable.bg_card_amber_active else R.drawable.bg_input_dark
+                )
+                setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = (8 * dp).toInt()
+                }
+                setOnClickListener {
+                    selectedBtDeviceName = name
+                    loadPairedBluetoothDevices()
+                }
+            }
+            binding.containerBtDevices.addView(row)
         }
+    }
 
-        binding.btnOledBlackCurtain.setOnClickListener {
-            setOledCurtainVisible(true)
+    private fun shareRemoteEndpoint() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        clipboard?.setPrimaryClip(ClipData.newPlainText("Owlwatch IP", remoteEndpoint))
+        Toast.makeText(this, R.string.broadcaster_ip_copied_toast, Toast.LENGTH_SHORT).show()
+
+        val shareIntent = Intent(Intent.ACTION_SEND).apply {
+            type = "text/plain"
+            putExtra(Intent.EXTRA_TEXT, "Owlwatch: $remoteEndpoint")
         }
-
-        // Dokunmatik korumalı katman: yanlışlıkla tek dokunuşları yutar, yalnızca uzun basışla açılır.
-        binding.overlayOledBlack.setOnClickListener { /* Kasıtlı olarak tek dokunuşu yutar */ }
-        binding.overlayOledBlack.setOnLongClickListener {
-            setOledCurtainVisible(false)
-            true
+        runCatching {
+            startActivity(Intent.createChooser(shareIntent, getString(R.string.action_share_ip)))
         }
     }
 
@@ -235,21 +402,34 @@ class BroadcasterActivity : AppCompatActivity() {
     }
 
     private fun startBroadcasting() {
-        if (selectedMode == MainActivity.BroadcastMode.REMOTE) {
-            val creds = secureTokenStore.load()
-            if (creds == null) {
-                Toast.makeText(this, R.string.broadcaster_cloud_pair_required, Toast.LENGTH_LONG).show()
-                return
+        when (selectedMode) {
+            MainActivity.BroadcastMode.CLOSED_NETWORK -> {
+                val pin = binding.etLocalPin.text?.toString()?.trim().orEmpty()
+                if (pin.length < 4) {
+                    Toast.makeText(this, R.string.broadcaster_pin_required, Toast.LENGTH_SHORT).show()
+                    return
+                }
             }
-            val hasCamera = ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.CAMERA
-            ) == PackageManager.PERMISSION_GRANTED
-            if (!hasCamera) {
-                cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                return
+
+            MainActivity.BroadcastMode.REMOTE -> {
+                val creds = secureTokenStore.load()
+                if (creds == null) {
+                    Toast.makeText(this, R.string.broadcaster_cloud_pair_required, Toast.LENGTH_LONG).show()
+                    return
+                }
+                val hasCamera = ContextCompat.checkSelfPermission(
+                    this,
+                    Manifest.permission.CAMERA
+                ) == PackageManager.PERMISSION_GRANTED
+                if (!hasCamera) {
+                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                    return
+                }
             }
+
+            MainActivity.BroadcastMode.BLUETOOTH -> Unit
         }
+
         startBroadcastingInternal()
     }
 
@@ -263,11 +443,12 @@ class BroadcasterActivity : AppCompatActivity() {
 
         when (selectedMode) {
             MainActivity.BroadcastMode.CLOSED_NETWORK -> {
+                val pin = binding.etLocalPin.text?.toString()?.trim().orEmpty()
                 val transport = closedNetworkTransport ?: ClosedNetworkTransport(this).also {
                     closedNetworkTransport = it
                 }
                 transport.registerBroadcaster(
-                    serviceName = "Owlwatch-$pairingPin",
+                    serviceName = "Owlwatch-$pin",
                     port = ClosedNetworkTransport.DEFAULT_STREAM_PORT,
                     modeLabel = resolveModeLabel()
                 )
@@ -290,7 +471,7 @@ class BroadcasterActivity : AppCompatActivity() {
                             ) {
                                 runOnUiThread {
                                     if (isBroadcasting) {
-                                        binding.tvBroadcastStatus.text = getString(
+                                        binding.tvActiveStreamStats.text = getString(
                                             R.string.broadcaster_cloud_live_stats,
                                             seq,
                                             rttMs,
@@ -313,7 +494,7 @@ class BroadcasterActivity : AppCompatActivity() {
 
                             override fun onError(message: String, fatal: Boolean) {
                                 runOnUiThread {
-                                    binding.tvBroadcastStatus.text = message
+                                    binding.tvActiveStreamStats.text = message
                                     if (fatal && isBroadcasting) {
                                         stopBroadcasting()
                                     }
@@ -322,21 +503,28 @@ class BroadcasterActivity : AppCompatActivity() {
                         }
                     )
                     cloudFrameBroadcaster = broadcaster
-                    broadcaster.start(deviceBearerToken = creds.token, initialPreset = "hd")
+                    broadcaster.start(
+                        deviceBearerToken = creds.token,
+                        initialPreset = "hd",
+                        useFrontCamera = useFrontCamera
+                    )
                 }
             }
 
             MainActivity.BroadcastMode.BLUETOOTH -> {
-                // Bluetooth modu ön plan servisi üzerinden yürütülür.
+                selectedBtDeviceName?.let { target ->
+                    connectedViewerRows.clear()
+                    connectedViewerRows.add(ConnectedViewerRow(System.currentTimeMillis(), target, "Bluetooth"))
+                }
             }
         }
 
         isBroadcasting = true
-        renderBroadcastButtonState()
-
-        if (preferences.amoledBlackOverlayEnabled) {
-            setOledCurtainVisible(true)
-        }
+        binding.tvActiveModeBadge.text = resolveModeShortName()
+        binding.tvActiveCamBadge.setText(if (useFrontCamera) R.string.camera_front else R.string.camera_rear)
+        binding.tvActiveStreamStats.text = getString(R.string.broadcaster_status_live, resolveModeLabel())
+        renderConnectedDevicesList()
+        renderStage()
     }
 
     private fun stopBroadcasting() {
@@ -345,57 +533,86 @@ class BroadcasterActivity : AppCompatActivity() {
         closedNetworkTransport?.unregisterBroadcaster()
         startService(BroadcasterForegroundService.createStopIntent(this))
         isBroadcasting = false
-        connectedViewers = 0
-        setOledCurtainVisible(false)
-        renderViewerCount()
-        renderBroadcastButtonState()
+        connectedViewerRows.clear()
+        renderConnectedDevicesList()
+        renderStage()
     }
 
-    private fun setOledCurtainVisible(visible: Boolean) {
-        isOledCurtainActive = visible
-        binding.overlayOledBlack.visibility = if (visible) View.VISIBLE else View.GONE
-        val controller = WindowInsetsControllerCompat(window, binding.broadcasterRootFrame)
-        if (visible) {
-            controller.systemBarsBehavior =
-                WindowInsetsControllerCompat.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE
-            controller.hide(WindowInsetsCompat.Type.systemBars())
-        } else {
-            controller.show(WindowInsetsCompat.Type.systemBars())
+    private fun renderStage() {
+        binding.layoutSetup.visibility = if (isBroadcasting) View.GONE else View.VISIBLE
+        binding.layoutActiveBroadcast.visibility = if (isBroadcasting) View.VISIBLE else View.GONE
+    }
+
+    private fun syncViewerCountFromService(count: Int) {
+        if (count > connectedViewerRows.size) {
+            val missing = count - connectedViewerRows.size
+            repeat(missing) { idx ->
+                connectedViewerRows.add(
+                    ConnectedViewerRow(
+                        id = System.currentTimeMillis() + idx,
+                        name = "İzleyici #${connectedViewerRows.size + 1}",
+                        detail = resolveModeShortName()
+                    )
+                )
+            }
+            renderConnectedDevicesList()
         }
     }
 
-    private fun regeneratePairingPin() {
-        val code = secureRandom.nextInt(1_000_000)
-        pairingPin = String.format(java.util.Locale.US, "%06d", code)
-        binding.tvPairingPin.text = "${pairingPin.substring(0, 3)} ${pairingPin.substring(3)}"
-    }
+    private fun renderConnectedDevicesList() {
+        binding.tvConnectedCountBadge.text = connectedViewerRows.size.toString()
+        binding.containerConnectedDevices.removeAllViews()
+        binding.tvEmptyConnectedDevices.visibility =
+            if (connectedViewerRows.isEmpty()) View.VISIBLE else View.GONE
 
-    private fun renderModeHeader() {
-        binding.tvBroadcastModeLabel.text = resolveModeLabel()
-    }
+        val dp = resources.displayMetrics.density
+        connectedViewerRows.forEach { viewer ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_card_dark)
+                setPadding((14 * dp).toInt(), (12 * dp).toInt(), (10 * dp).toInt(), (12 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = (10 * dp).toInt()
+                }
+            }
 
-    private fun renderBroadcastButtonState() {
-        if (isBroadcasting) {
-            binding.btnToggleBroadcast.setText(R.string.broadcaster_btn_stop)
-            binding.btnToggleBroadcast.setBackgroundColor(0xFFDC2626.toInt())
-            binding.btnToggleBroadcast.setTextColor(0xFFFFFFFF.toInt())
-            binding.tvBroadcastStatus.text =
-                getString(R.string.broadcaster_status_live, resolveModeLabel())
-        } else {
-            binding.btnToggleBroadcast.setText(R.string.broadcaster_btn_start)
-            binding.btnToggleBroadcast.setBackgroundColor(
-                ContextCompat.getColor(this, R.color.owl_accent)
-            )
-            binding.btnToggleBroadcast.setTextColor(
-                ContextCompat.getColor(this, R.color.owl_black)
-            )
-            binding.tvBroadcastStatus.setText(R.string.broadcaster_status_idle)
+            val infoCol = LinearLayout(this).apply {
+                orientation = LinearLayout.VERTICAL
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+            }
+            val tvName = TextView(this).apply {
+                text = viewer.name
+                textSize = 13f
+                setTextColor(ContextCompat.getColor(this@BroadcasterActivity, R.color.owl_text_primary))
+            }
+            val tvDetail = TextView(this).apply {
+                text = "● ${viewer.detail}"
+                textSize = 11f
+                setTextColor(ContextCompat.getColor(this@BroadcasterActivity, R.color.owl_emerald))
+            }
+            infoCol.addView(tvName)
+            infoCol.addView(tvDetail)
+
+            val btnKick = ImageButton(this).apply {
+                setImageResource(R.drawable.ic_disconnect_x)
+                background = null
+                contentDescription = getString(R.string.viewer_control_disconnect)
+                setPadding((8 * dp).toInt(), (8 * dp).toInt(), (8 * dp).toInt(), (8 * dp).toInt())
+                setOnClickListener {
+                    connectedViewerRows.removeAll { it.id == viewer.id }
+                    boundService?.onViewerDisconnected()
+                    renderConnectedDevicesList()
+                }
+            }
+
+            row.addView(infoCol)
+            row.addView(btnKick)
+            binding.containerConnectedDevices.addView(row)
         }
-    }
-
-    private fun renderViewerCount() {
-        binding.tvConnectedViewers.text =
-            getString(R.string.broadcaster_viewers_count, connectedViewers)
     }
 
     private fun renderTelemetry(telemetry: BatteryTelemetry) {
@@ -408,17 +625,42 @@ class BroadcasterActivity : AppCompatActivity() {
             ThermalLevel.CRITICAL -> getString(R.string.broadcaster_thermal_critical)
         }
 
-        binding.tvBroadcasterLiveTelemetry.text = getString(
+        binding.tvActiveTelemetry.text = getString(
             R.string.broadcaster_telemetry_format,
             formatted.displayText,
             tempText,
             thermalText
         )
-        binding.tvBroadcasterLiveTelemetry.setTextColor(formatted.colorArgb)
+        binding.tvActiveTelemetry.setTextColor(formatted.colorArgb)
         ImageViewCompat.setImageTintList(
-            binding.ivBroadcasterLiveBattery,
+            binding.ivActiveBattery,
             ColorStateList.valueOf(formatted.colorArgb)
         )
+    }
+
+    private fun resolveLocalIpEndpoint(): String {
+        val ipv4 = runCatching {
+            val interfaces = NetworkInterface.getNetworkInterfaces()
+            while (interfaces.hasMoreElements()) {
+                val nif = interfaces.nextElement()
+                if (!nif.isUp || nif.isLoopback) continue
+                val addrs = nif.inetAddresses
+                while (addrs.hasMoreElements()) {
+                    val addr = addrs.nextElement()
+                    if (addr is Inet4Address && !addr.isLoopbackAddress) {
+                        return@runCatching addr.hostAddress
+                    }
+                }
+            }
+            null
+        }.getOrNull() ?: "192.168.1.100"
+        return "$ipv4:${ClosedNetworkTransport.DEFAULT_STREAM_PORT}"
+    }
+
+    private fun resolveModeShortName(): String = when (selectedMode) {
+        MainActivity.BroadcastMode.CLOSED_NETWORK -> getString(R.string.mode_closed_network)
+        MainActivity.BroadcastMode.REMOTE -> getString(R.string.mode_remote)
+        MainActivity.BroadcastMode.BLUETOOTH -> getString(R.string.mode_bluetooth)
     }
 
     private fun resolveModeLabel(): String = when (selectedMode) {
@@ -438,7 +680,7 @@ class BroadcasterActivity : AppCompatActivity() {
 
     private fun parseModeExtra(raw: String?): MainActivity.BroadcastMode =
         MainActivity.BroadcastMode.entries.firstOrNull { it.name == raw }
-            ?: MainActivity.BroadcastMode.CLOSED_NETWORK
+            ?: MainActivity.BroadcastMode.REMOTE
 
     companion object {
         const val EXTRA_BROADCAST_MODE = "extra_broadcast_mode"

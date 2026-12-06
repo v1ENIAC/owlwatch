@@ -68,12 +68,14 @@ class Camera2Capturer(
     /**
      * Kamerayı açar ve doğrudan [encoderInputSurface] hedefine bağlı sıfır kopyalı
      * [CameraCaptureSession] başlatır.
+     *
+     * @param useFrontCamera `true` ise ön kamera (`LENS_FACING_FRONT`), `false` ise arka kamera (`LENS_FACING_BACK`).
      */
     @SuppressLint("MissingPermission")
     fun start(
         encoderInputSurface: Surface,
         profile: StreamProfile,
-        preferBackCamera: Boolean = true
+        useFrontCamera: Boolean = false
     ) {
         synchronized(lock) {
             if (running.get()) return
@@ -82,7 +84,7 @@ class Camera2Capturer(
             val cameraManager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager
                 ?: throw IllegalStateException("CameraManager servisine erişilemedi.")
 
-            val cameraId = resolveCameraId(cameraManager, preferBackCamera)
+            val cameraId = selectCameraId(cameraManager, useFrontCamera)
                 ?: throw IllegalStateException("Uygun kamera sensörü bulunamadı.")
 
             val characteristics = cameraManager.getCameraCharacteristics(cameraId)
@@ -309,25 +311,30 @@ class Camera2Capturer(
         }
     }
 
-    private fun resolveCameraId(
+    /**
+     * `useFrontCamera` seçimine göre ön (`LENS_FACING_FRONT`) veya arka (`LENS_FACING_BACK`)
+     * kamera kimliğini seçer; bulunamazsa ilk uygun kameraya güvenli fallback yapar.
+     */
+    fun selectCameraId(
         cameraManager: CameraManager,
-        preferBackCamera: Boolean
+        useFrontCamera: Boolean = false
     ): String? {
+        val preferBackCamera = !useFrontCamera
         val detected = deviceCapabilities.detectBestCameraVideoProfile(preferBackCamera)
         if (detected != null) return detected.cameraId
 
         val ids = runCatching { cameraManager.cameraIdList }.getOrNull().orEmpty()
         if (ids.isEmpty()) return null
-        val desiredFacing = if (preferBackCamera) {
-            CameraCharacteristics.LENS_FACING_BACK
-        } else {
+        val desiredFacing = if (useFrontCamera) {
             CameraCharacteristics.LENS_FACING_FRONT
+        } else {
+            CameraCharacteristics.LENS_FACING_BACK
         }
         return ids.firstOrNull { id ->
             runCatching {
                 cameraManager.getCameraCharacteristics(id).get(CameraCharacteristics.LENS_FACING) == desiredFacing
             }.getOrDefault(false)
-        } ?: ids.first()
+        } ?: ids.firstOrNull()
     }
 
     companion object {

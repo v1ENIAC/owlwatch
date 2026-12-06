@@ -6,10 +6,9 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffColorFilter
 import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
+import android.view.View
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
-import com.google.android.material.dialog.MaterialAlertDialogBuilder
-import tr.net.projecttienediagadv.owlwatch.OwlwatchApp
 import tr.net.projecttienediagadv.owlwatch.R
 import tr.net.projecttienediagadv.owlwatch.data.OwlwatchPreferences
 import tr.net.projecttienediagadv.owlwatch.databinding.ActivityMainBinding
@@ -27,9 +26,7 @@ class MainActivity : AppCompatActivity() {
     private lateinit var preferences: OwlwatchPreferences
     private lateinit var backgroundImageManager: BackgroundImageManager
 
-    private var selectedMode: BroadcastMode = BroadcastMode.CLOSED_NETWORK
     private var activeRole: DeviceRole = OwlwatchPreferences.DEFAULT_DEVICE_ROLE
-    private var isSyncingRoleUi: Boolean = false
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -39,10 +36,8 @@ class MainActivity : AppCompatActivity() {
         preferences = OwlwatchPreferences(this)
         backgroundImageManager = BackgroundImageManager(this)
 
-        setupRoleSelector()
-        setupModeCards()
+        setupActionCards()
         setupSettingsButton()
-        renderHardwareSummary()
     }
 
     override fun onResume() {
@@ -51,41 +46,34 @@ class MainActivity : AppCompatActivity() {
         applyCustomBackground()
     }
 
-    private fun setupRoleSelector() {
-        binding.toggleRoleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
-            if (!isChecked || isSyncingRoleUi) return@addOnButtonCheckedListener
-            val chosenRole = when (checkedId) {
-                R.id.btnRoleBroadcaster -> DeviceRole.BROADCASTER_ONLY
-                R.id.btnRoleBoth -> DeviceRole.BOTH
-                else -> DeviceRole.VIEWER_ONLY
-            }
-            preferences.deviceRole = chosenRole
-            renderActiveRole(chosenRole)
+    private fun setupActionCards() {
+        binding.cardActionBroadcast.setOnClickListener {
+            startActivity(BroadcasterActivity.createIntent(this, BroadcastMode.REMOTE))
+        }
+
+        binding.cardActionWatch.setOnClickListener {
+            startActivity(ViewerActivity.createIntent(this, BroadcastMode.CLOSED_NETWORK))
         }
     }
 
     private fun applySavedRole() {
-        val savedRole = preferences.deviceRole
-        isSyncingRoleUi = true
-        binding.toggleRoleGroup.check(
-            when (savedRole) {
-                DeviceRole.VIEWER_ONLY -> R.id.btnRoleViewer
-                DeviceRole.BROADCASTER_ONLY -> R.id.btnRoleBroadcaster
-                DeviceRole.BOTH -> R.id.btnRoleBoth
+        activeRole = preferences.deviceRole
+        when (activeRole) {
+            DeviceRole.VIEWER_ONLY -> {
+                binding.cardActionBroadcast.visibility = View.GONE
+                binding.cardActionWatch.visibility = View.VISIBLE
             }
-        )
-        isSyncingRoleUi = false
-        renderActiveRole(savedRole)
-    }
 
-    private fun renderActiveRole(role: DeviceRole) {
-        activeRole = role
-        val statusRes = when (role) {
-            DeviceRole.VIEWER_ONLY -> R.string.role_status_viewer_only
-            DeviceRole.BROADCASTER_ONLY -> R.string.role_status_broadcaster_only
-            DeviceRole.BOTH -> R.string.role_status_both
+            DeviceRole.BROADCASTER_ONLY -> {
+                binding.cardActionBroadcast.visibility = View.VISIBLE
+                binding.cardActionWatch.visibility = View.GONE
+            }
+
+            DeviceRole.BOTH -> {
+                binding.cardActionBroadcast.visibility = View.VISIBLE
+                binding.cardActionWatch.visibility = View.VISIBLE
+            }
         }
-        binding.tvActiveRoleValue.setText(statusRes)
     }
 
     private fun applyCustomBackground() {
@@ -100,7 +88,7 @@ class MainActivity : AppCompatActivity() {
             if (bitmap != null) {
                 val drawable = BitmapDrawable(resources, bitmap).apply {
                     colorFilter = PorterDuffColorFilter(
-                        Color.argb(145, 0, 0, 0),
+                        Color.argb(165, 10, 14, 20),
                         PorterDuff.Mode.SRC_OVER
                     )
                 }
@@ -108,79 +96,12 @@ class MainActivity : AppCompatActivity() {
                 return
             }
         }
-        binding.rootContainer.setBackgroundColor(ContextCompat.getColor(this, R.color.owl_black))
-    }
-
-    private fun setupModeCards() {
-        binding.cardModeClosedNetwork.setOnClickListener { onModeCardClicked(BroadcastMode.CLOSED_NETWORK) }
-        binding.cardModeRemote.setOnClickListener { onModeCardClicked(BroadcastMode.REMOTE) }
-        binding.cardModeBluetooth.setOnClickListener { onModeCardClicked(BroadcastMode.BLUETOOTH) }
-        selectMode(selectedMode)
-    }
-
-    private fun onModeCardClicked(mode: BroadcastMode) {
-        selectMode(mode)
-        when (activeRole) {
-            DeviceRole.VIEWER_ONLY -> openViewer(mode)
-            DeviceRole.BROADCASTER_ONLY -> openBroadcaster(mode)
-            DeviceRole.BOTH -> showRoleChooserDialog(mode)
-        }
-    }
-
-    private fun showRoleChooserDialog(mode: BroadcastMode) {
-        val modeTitle = when (mode) {
-            BroadcastMode.CLOSED_NETWORK -> getString(R.string.mode_closed_network)
-            BroadcastMode.REMOTE -> getString(R.string.mode_remote)
-            BroadcastMode.BLUETOOTH -> getString(R.string.mode_bluetooth)
-        }
-        MaterialAlertDialogBuilder(this)
-            .setTitle(getString(R.string.role_both_dialog_title, modeTitle))
-            .setMessage(R.string.role_both_dialog_message)
-            .setPositiveButton(R.string.action_start_broadcast) { _, _ ->
-                openBroadcaster(mode)
-            }
-            .setNegativeButton(R.string.action_start_viewer) { _, _ ->
-                openViewer(mode)
-            }
-            .setNeutralButton(R.string.action_cancel, null)
-            .show()
-    }
-
-    private fun openViewer(mode: BroadcastMode) {
-        startActivity(ViewerActivity.createIntent(this, mode))
-    }
-
-    private fun openBroadcaster(mode: BroadcastMode) {
-        startActivity(BroadcasterActivity.createIntent(this, mode))
-    }
-
-    private fun selectMode(mode: BroadcastMode) {
-        selectedMode = mode
-        val accent = ContextCompat.getColor(this, R.color.owl_accent)
-        val stroke = ContextCompat.getColor(this, R.color.owl_stroke)
-
-        binding.cardModeClosedNetwork.strokeColor =
-            if (mode == BroadcastMode.CLOSED_NETWORK) accent else stroke
-        binding.cardModeRemote.strokeColor =
-            if (mode == BroadcastMode.REMOTE) accent else stroke
-        binding.cardModeBluetooth.strokeColor =
-            if (mode == BroadcastMode.BLUETOOTH) accent else stroke
+        binding.rootContainer.setBackgroundColor(ContextCompat.getColor(this, R.color.owl_oled))
     }
 
     private fun setupSettingsButton() {
         binding.btnSettings.setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
-    }
-
-    private fun renderHardwareSummary() {
-        val capabilities = (application as? OwlwatchApp)?.deviceCapabilities ?: return
-        val oem = capabilities.detectOemFamily()
-        val codecs = capabilities.detectCodecSupport()
-        binding.tvHardwareSummary.text = getString(
-            R.string.status_hardware_summary,
-            oem.name,
-            codecs.preferredVideoMime
-        )
     }
 }

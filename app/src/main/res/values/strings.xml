@@ -1,15 +1,32 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="app_name">Owlwatch</string>
+    <string name="app_brand_upper">OWLWATCH</string>
+    <string name="app_subtitle">Gizli &amp; Güvenli Mobil Kamera Sistemi</string>
+    <string name="home_version_badge">v0.3.0 • Android APK Hazır</string>
+
+    <!-- Ana Ekran Kartları -->
+    <string name="home_card_broadcast_title">Yayınla</string>
+    <string name="home_card_broadcast_role">Kamera Cihazı</string>
+    <string name="home_card_broadcast_desc">Bu telefonun ön veya arka kamerasıyla gizli yayın başlatın.</string>
+    <string name="home_card_watch_title">İzle</string>
+    <string name="home_card_watch_role">Monitör Cihazı</string>
+    <string name="home_card_watch_desc">Aktif bir Owlwatch yayınına bağlanıp canlı izleyin ve yönetin.</string>
+    <string name="home_role_locked_toast">Aktif cihaz rolü bu ekrana izin vermiyor. Ayarlardan rolü değiştirebilirsiniz.</string>
 
     <!-- Yayın / Bağlantı Modları -->
     <string name="section_broadcast_modes">Yayın Modu</string>
-    <string name="mode_closed_network">Kapalı Ağ</string>
+    <string name="section_connection_mode">Bağlantı Modu</string>
+    <string name="section_connection_method">Bağlantı Yöntemi</string>
+    <string name="section_broadcast_camera">Yayın Kamerası</string>
+    <string name="mode_closed_network">Kapalı Devre</string>
     <string name="mode_closed_network_desc">Yerel Wi-Fi / LAN üzerinden doğrudan yayın</string>
-    <string name="mode_remote">Uzaktan Bağlantı</string>
+    <string name="mode_remote">Uzaktan</string>
     <string name="mode_remote_desc">İnternet üzerinden uçtan uca erişim</string>
     <string name="mode_bluetooth">Bluetooth</string>
     <string name="mode_bluetooth_desc">Yakın mesafe düşük güçlü bağlantı</string>
+    <string name="camera_rear">Arka Kamera</string>
+    <string name="camera_front">Ön Kamera</string>
 
     <!-- Aksiyonlar -->
     <string name="action_settings">Ayarlar</string>
@@ -17,6 +34,10 @@
     <string name="action_cancel">İptal</string>
     <string name="action_start_broadcast">Yayın Başlat</string>
     <string name="action_start_viewer">İzle</string>
+    <string name="action_connect">Bağlan</string>
+    <string name="action_share_ip">IP\'yi Paylaş</string>
+    <string name="action_paste">Yapıştır</string>
+    <string name="action_refresh">Yenile</string>
 
     <!-- Roller -->
     <string name="label_active_role">Aktif Rol</string>
@@ -34,6 +55,26 @@
     <string name="status_hardware_summary">Donanım: %1$s • %2$s</string>
 
     <!-- İzleyici Ekranı -->
+    <string name="viewer_setup_title">Yayına Bağlan</string>
+    <string name="viewer_live_badge">CANLI</string>
+    <string name="viewer_talking_indicator">Konuşuluyor…</string>
+    <string name="viewer_exit_fullscreen">Tam Ekrandan Çık</string>
+    <string name="viewer_bt_quality_sd">SD</string>
+    <string name="viewer_bt_quality_hd">HD</string>
+    <string name="viewer_bt_quality_toast">Bluetooth görüntü kalitesi: %1$s</string>
+    <string name="viewer_bt_devices_title">Yayın Yapan Bluetooth Cihazları</string>
+    <string name="viewer_bt_devices_empty">Eşleşmiş Bluetooth cihazı bulunamadı veya Bluetooth izni verilmedi.</string>
+    <string name="viewer_local_scanning">Yerel ağda aktif yayın aranıyor…</string>
+    <string name="viewer_local_found">Ağda aktif yayın bulundu (%1$s)</string>
+    <string name="viewer_pin_label">Yayın PIN Kodu</string>
+    <string name="viewer_pin_hint">PIN kodunu girin (4–6 hane)</string>
+    <string name="viewer_ip_label">Yayıncı IP:Port Adresi</string>
+    <string name="viewer_ip_hint">Örn: 192.168.1.42:41890</string>
+    <string name="viewer_pin_required">Lütfen en az 4 haneli geçerli PIN kodunu girin.</string>
+    <string name="viewer_ip_required">Lütfen yayıncı IP:Port adresini girin veya yapıştırın.</string>
+    <string name="viewer_bt_required">Lütfen eşleşmiş bir Bluetooth cihazı seçin.</string>
+    <string name="viewer_clipboard_empty">Panoda yapıştırılacak metin bulunamadı.</string>
+    <string name="viewer_clipboard_pasted">IP adresi panodan yapıştırıldı.</string>
     <string name="viewer_battery_unknown">%--</string>
     <string name="viewer_thermal_warning">Isı Uyarısı</string>
     <string name="viewer_thermal_critical">Kritik Isı</string>
@@ -48,14 +89,27 @@
     <string name="viewer_control_rotate">Görüntüyü 90° Döndür</string>
     <string name="viewer_control_fullscreen">Tam Ekran</string>
     <string name="viewer_control_disconnect">Bağlantıyı Kes</string>
-    <string name="viewer_rotation_toast">Döndürme: %1$d°</string>
+    <string name="viewer_rotation_toast">Kamera açısı: %1$d°</string>
     <string name="viewer_flash_on">Yayıncı flaşı açıldı</string>
     <string name="viewer_flash_off">Yayıncı flaşı kapatıldı</string>
 
     <!-- Yayıncı Ekranı -->
-    <string name="broadcaster_title">Yayıncı</string>
-    <string name="broadcaster_mode_closed_fhd">Kapalı Ağ • FHD</string>
-    <string name="broadcaster_mode_remote_fhd">Uzaktan Bağlantı • FHD</string>
+    <string name="broadcaster_title">Yayın Başlat</string>
+    <string name="broadcaster_live_badge">YAYINDA</string>
+    <string name="broadcaster_privacy_notice">Gizlilik ve pil tasarrufu için kamera önizlemesi kapalıdır.</string>
+    <string name="broadcaster_connected_devices_title">Bağlı Cihazlar</string>
+    <string name="broadcaster_no_connected_devices">Henüz bağlı cihaz yok. İzleyici bekleniyor…</string>
+    <string name="broadcaster_bt_devices_title">Eşleşmiş Bluetooth Cihazları</string>
+    <string name="broadcaster_bt_devices_empty">Eşleşmiş Bluetooth cihazı bulunamadı veya Bluetooth izni verilmedi.</string>
+    <string name="broadcaster_local_pin_title">Kapalı Devre PIN Kodu</string>
+    <string name="broadcaster_local_pin_desc">Aynı ağdaki izleyicilerin bağlanması için 4–6 haneli şifre belirleyin.</string>
+    <string name="broadcaster_remote_pin_title">Uzak Bağlantı PIN Kodu</string>
+    <string name="broadcaster_remote_pin_desc">İzleyicinin bağlanırken gireceği 4–6 haneli güvenlik şifresi.</string>
+    <string name="broadcaster_remote_ip_label">Oluşturulan Uzak IP:Port Adresi</string>
+    <string name="broadcaster_ip_copied_toast">IP:Port adresi panoya kopyalandı.</string>
+    <string name="broadcaster_pin_required">Lütfen en az 4 haneli bir PIN kodu belirleyin.</string>
+    <string name="broadcaster_mode_closed_fhd">Kapalı Devre • FHD</string>
+    <string name="broadcaster_mode_remote_fhd">Uzaktan • FHD</string>
     <string name="broadcaster_mode_bt_sd">Bluetooth • SD (0–5 FPS)</string>
     <string name="broadcaster_mode_bt_hd">Bluetooth • HD (0–3 FPS)</string>
     <string name="broadcaster_pin_label">Eşleşme PIN / Oda Kodu</string>

@@ -1,17 +1,19 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <style name="Theme.Owlwatch" parent="Theme.Material3.Dark.NoActionBar">
-        <item name="colorPrimary">@color/owl_accent</item>
-        <item name="colorOnPrimary">@color/owl_black</item>
+        <item name="colorPrimary">@color/owl_amber</item>
+        <item name="colorOnPrimary">@color/owl_text_on_accent</item>
         <item name="colorPrimaryContainer">@color/owl_accent_muted</item>
         <item name="colorOnPrimaryContainer">@color/owl_text_primary</item>
-        <item name="colorSurface">@color/owl_surface</item>
+        <item name="colorSecondary">@color/owl_emerald</item>
+        <item name="colorOnSecondary">@color/owl_text_on_accent</item>
+        <item name="colorSurface">@color/owl_card</item>
         <item name="colorOnSurface">@color/owl_text_primary</item>
-        <item name="colorOutline">@color/owl_stroke</item>
+        <item name="colorOutline">@color/owl_border_dark</item>
 
-        <item name="android:windowBackground">@color/owl_black</item>
-        <item name="android:colorBackground">@color/owl_black</item>
-        <item name="android:statusBarColor">@color/owl_black</item>
-        <item name="android:navigationBarColor">@color/owl_black</item>
+        <item name="android:windowBackground">@color/owl_oled</item>
+        <item name="android:colorBackground">@color/owl_oled</item>
+        <item name="android:statusBarColor">@color/owl_oled</item>
+        <item name="android:navigationBarColor">@color/owl_oled</item>
     </style>
 </resources>

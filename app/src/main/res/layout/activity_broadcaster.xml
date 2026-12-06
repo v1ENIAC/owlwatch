@@ -4,389 +4,773 @@
     android:id="@+id/broadcasterRootFrame"
     android:layout_width="match_parent"
     android:layout_height="match_parent"
-    android:background="@color/owl_black">
+    android:background="@color/owl_oled">
 
-    <ScrollView
+    <!-- ============================================================ -->
+    <!-- AŞAMA 1: YAYIN KURULUM EKRANI (layoutSetup)                  -->
+    <!-- ============================================================ -->
+    <LinearLayout
+        android:id="@+id/layoutSetup"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:fillViewport="true">
+        android:background="@color/owl_oled"
+        android:orientation="vertical">
 
+        <!-- Üst Çubuk: Geri + Yayın Başlat + Ayarlar -->
         <LinearLayout
             android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:orientation="vertical"
-            android:padding="20dp">
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="12dp">
 
-            <!-- Üst Başlık ve Geri Butonu -->
+            <ImageButton
+                android:id="@+id/btnBroadcasterBack"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_card_dark"
+                android:contentDescription="@string/action_back"
+                android:padding="8dp"
+                android:src="@drawable/ic_back" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="12dp"
+                android:layout_weight="1"
+                android:text="@string/broadcaster_title"
+                android:textColor="@color/owl_text_primary"
+                android:textSize="18sp"
+                android:textStyle="bold" />
+
+            <ImageButton
+                android:id="@+id/btnBroadcasterSettings"
+                android:layout_width="40dp"
+                android:layout_height="40dp"
+                android:background="@drawable/bg_card_dark"
+                android:contentDescription="@string/action_settings"
+                android:padding="9dp"
+                android:src="@drawable/ic_settings"
+                app:tint="@color/owl_text_primary" />
+        </LinearLayout>
+
+        <View
+            android:layout_width="match_parent"
+            android:layout_height="1dp"
+            android:background="@color/owl_border_dark" />
+
+        <!-- Kaydırılabilir Kurulum İçeriği -->
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_weight="1"
+            android:clipToPadding="false"
+            android:fillViewport="true"
+            android:paddingHorizontal="20dp"
+            android:paddingTop="16dp"
+            android:paddingBottom="20dp">
+
             <LinearLayout
                 android:layout_width="match_parent"
                 android:layout_height="wrap_content"
-                android:gravity="center_vertical"
-                android:orientation="horizontal">
+                android:orientation="vertical">
 
-                <com.google.android.material.button.MaterialButton
-                    android:id="@+id/btnBroadcasterBack"
-                    style="?attr/materialButtonOutlinedStyle"
-                    android:layout_width="wrap_content"
-                    android:layout_height="40dp"
-                    android:minWidth="0dp"
-                    android:paddingHorizontal="12dp"
-                    android:text="@string/action_back"
-                    android:textSize="13sp" />
-
+                <!-- Bağlantı Modu Seçici (3 Kart) -->
                 <TextView
-                    android:id="@+id/tvBroadcasterTitle"
-                    android:layout_width="0dp"
+                    android:layout_width="wrap_content"
                     android:layout_height="wrap_content"
-                    android:layout_marginStart="12dp"
-                    android:layout_weight="1"
-                    android:text="@string/broadcaster_title"
-                    android:textColor="@color/owl_text_primary"
-                    android:textSize="22sp"
+                    android:letterSpacing="0.08"
+                    android:text="@string/section_connection_mode"
+                    android:textAllCaps="true"
+                    android:textColor="@color/owl_text_secondary"
+                    android:textSize="11sp"
                     android:textStyle="bold" />
-            </LinearLayout>
-
-            <!-- Seçili Yayın Modu ve Durum Kartı -->
-            <com.google.android.material.card.MaterialCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                app:cardBackgroundColor="@color/owl_surface"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="0dp"
-                app:strokeColor="@color/owl_accent"
-                app:strokeWidth="1dp">
 
                 <LinearLayout
                     android:layout_width="match_parent"
                     android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="16dp">
+                    android:layout_marginTop="10dp"
+                    android:orientation="horizontal">
 
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/label_selected_mode"
-                        android:textColor="@color/owl_text_secondary"
-                        android:textSize="12sp" />
-
-                    <TextView
-                        android:id="@+id/tvBroadcastModeLabel"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="@string/broadcaster_mode_closed_fhd"
-                        android:textColor="@color/owl_accent"
-                        android:textSize="18sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvBroadcastStatus"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="6dp"
-                        android:text="@string/broadcaster_status_idle"
-                        android:textColor="@color/owl_text_secondary"
-                        android:textSize="13sp" />
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
-
-            <!-- TieneDiaga Panel Eşleştirme Kartı -->
-            <com.google.android.material.card.MaterialCardView
-                android:id="@+id/cardCloudPairing"
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                app:cardBackgroundColor="@color/owl_surface"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="0dp"
-                app:strokeColor="@color/owl_stroke"
-                app:strokeWidth="1dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="16dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/broadcaster_cloud_pair_title"
-                        android:textColor="@color/owl_accent"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:id="@+id/tvCloudPairStatus"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="@string/broadcaster_cloud_status_unpaired"
-                        android:textColor="@color/owl_text_secondary"
-                        android:textSize="12sp" />
-
+                    <!-- Bluetooth -->
                     <LinearLayout
-                        android:id="@+id/layoutCloudUnpaired"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <EditText
-                            android:id="@+id/etCloudPairCode"
-                            android:layout_width="0dp"
-                            android:layout_height="44dp"
-                            android:layout_weight="1"
-                            android:background="@color/owl_surface_elevated"
-                            android:hint="@string/broadcaster_cloud_pair_hint"
-                            android:importantForAutofill="no"
-                            android:inputType="number"
-                            android:letterSpacing="0.14"
-                            android:maxLength="6"
-                            android:paddingHorizontal="12dp"
-                            android:textColor="@color/owl_text_primary"
-                            android:textColorHint="@color/owl_text_secondary"
-                            android:textSize="16sp" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnCloudPair"
-                            android:layout_width="wrap_content"
-                            android:layout_height="44dp"
-                            android:layout_marginStart="8dp"
-                            android:text="@string/broadcaster_cloud_btn_pair"
-                            android:textSize="13sp" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:id="@+id/layoutCloudPaired"
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="10dp"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal"
-                        android:visibility="gone">
-
-                        <TextView
-                            android:id="@+id/tvCloudPairedDevice"
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:textColor="@color/owl_text_primary"
-                            android:textSize="14sp"
-                            android:textStyle="bold" />
-
-                        <com.google.android.material.button.MaterialButton
-                            android:id="@+id/btnCloudUnpair"
-                            style="?attr/materialButtonOutlinedStyle"
-                            android:layout_width="wrap_content"
-                            android:layout_height="40dp"
-                            android:text="@string/broadcaster_cloud_btn_unpair"
-                            android:textSize="12sp" />
-                    </LinearLayout>
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
-
-            <!-- 6 Haneli Eşleşme PIN / Oda Kodu Kartı -->
-            <com.google.android.material.card.MaterialCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                app:cardBackgroundColor="@color/owl_surface"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="0dp"
-                app:strokeColor="@color/owl_stroke"
-                app:strokeWidth="1dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:gravity="center_vertical"
-                    android:orientation="horizontal"
-                    android:padding="16dp">
-
-                    <LinearLayout
+                        android:id="@+id/cardModeBt"
                         android:layout_width="0dp"
                         android:layout_height="wrap_content"
                         android:layout_weight="1"
+                        android:background="@drawable/bg_card_dark"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="8dp"
+                        android:paddingVertical="14dp">
+
+                        <ImageView
+                            android:id="@+id/ivModeBt"
+                            android:layout_width="24dp"
+                            android:layout_height="24dp"
+                            android:contentDescription="@string/mode_bluetooth"
+                            android:src="@drawable/ic_bluetooth"
+                            app:tint="@color/owl_text_secondary" />
+
+                        <TextView
+                            android:id="@+id/tvModeBt"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="@string/mode_bluetooth"
+                            android:textColor="@color/owl_text_secondary"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- Kapalı Devre -->
+                    <LinearLayout
+                        android:id="@+id/cardModeLocal"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_marginHorizontal="10dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_card_dark"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="8dp"
+                        android:paddingVertical="14dp">
+
+                        <ImageView
+                            android:id="@+id/ivModeLocal"
+                            android:layout_width="24dp"
+                            android:layout_height="24dp"
+                            android:contentDescription="@string/mode_closed_network"
+                            android:src="@drawable/ic_local_shield"
+                            app:tint="@color/owl_text_secondary" />
+
+                        <TextView
+                            android:id="@+id/tvModeLocal"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:gravity="center"
+                            android:text="@string/mode_closed_network"
+                            android:textColor="@color/owl_text_secondary"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- Uzaktan -->
+                    <LinearLayout
+                        android:id="@+id/cardModeRemote"
+                        android:layout_width="0dp"
+                        android:layout_height="wrap_content"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_card_amber_active"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:orientation="vertical"
+                        android:paddingHorizontal="8dp"
+                        android:paddingVertical="14dp">
+
+                        <ImageView
+                            android:id="@+id/ivModeRemote"
+                            android:layout_width="24dp"
+                            android:layout_height="24dp"
+                            android:contentDescription="@string/mode_remote"
+                            android:src="@drawable/ic_remote_globe"
+                            app:tint="@color/owl_amber" />
+
+                        <TextView
+                            android:id="@+id/tvModeRemote"
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="@string/mode_remote"
+                            android:textColor="@color/owl_amber"
+                            android:textSize="11sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+                </LinearLayout>
+
+                <!-- Yayın Kamerası 2'li Segment: Arka / Ön -->
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="20dp"
+                    android:letterSpacing="0.08"
+                    android:text="@string/section_broadcast_camera"
+                    android:textAllCaps="true"
+                    android:textColor="@color/owl_text_secondary"
+                    android:textSize="11sp"
+                    android:textStyle="bold" />
+
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="10dp"
+                    android:background="@drawable/bg_card_dark"
+                    android:orientation="horizontal"
+                    android:padding="4dp">
+
+                    <TextView
+                        android:id="@+id/btnCameraRear"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_weight="1"
+                        android:background="@drawable/bg_btn_amber"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="@string/camera_rear"
+                        android:textColor="@color/owl_text_on_accent"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+
+                    <TextView
+                        android:id="@+id/btnCameraFront"
+                        android:layout_width="0dp"
+                        android:layout_height="40dp"
+                        android:layout_marginStart="4dp"
+                        android:layout_weight="1"
+                        android:clickable="true"
+                        android:focusable="true"
+                        android:gravity="center"
+                        android:text="@string/camera_front"
+                        android:textColor="@color/owl_text_secondary"
+                        android:textSize="12sp"
+                        android:textStyle="bold" />
+                </LinearLayout>
+
+                <!-- Dinamik Mod Yapılandırma Kartı -->
+                <LinearLayout
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="18dp"
+                    android:background="@drawable/bg_card_dark"
+                    android:orientation="vertical"
+                    android:padding="16dp">
+
+                    <!-- 1. Bluetooth Modu Ayarları -->
+                    <LinearLayout
+                        android:id="@+id/layoutConfigBluetooth"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/broadcaster_bt_devices_title"
+                            android:textColor="@color/owl_text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/containerBtDevices"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:orientation="vertical" />
+
+                        <TextView
+                            android:id="@+id/tvBtDevicesEmpty"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:text="@string/broadcaster_bt_devices_empty"
+                            android:textColor="@color/owl_text_secondary"
+                            android:textSize="12sp"
+                            android:visibility="gone" />
+                    </LinearLayout>
+
+                    <!-- 2. Kapalı Devre Modu Ayarları -->
+                    <LinearLayout
+                        android:id="@+id/layoutConfigLocal"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:orientation="vertical"
+                        android:visibility="gone">
+
+                        <TextView
+                            android:layout_width="wrap_content"
+                            android:layout_height="wrap_content"
+                            android:text="@string/broadcaster_local_pin_title"
+                            android:textColor="@color/owl_text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <TextView
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="4dp"
+                            android:text="@string/broadcaster_local_pin_desc"
+                            android:textColor="@color/owl_text_secondary"
+                            android:textSize="11sp" />
+
+                        <EditText
+                            android:id="@+id/etLocalPin"
+                            android:layout_width="match_parent"
+                            android:layout_height="52dp"
+                            android:layout_marginTop="12dp"
+                            android:background="@drawable/bg_input_dark"
+                            android:gravity="center"
+                            android:hint="@string/viewer_pin_hint"
+                            android:importantForAutofill="no"
+                            android:inputType="numberPassword"
+                            android:letterSpacing="0.3"
+                            android:maxLength="6"
+                            android:paddingHorizontal="16dp"
+                            android:textColor="@color/owl_text_primary"
+                            android:textColorHint="@color/owl_text_secondary"
+                            android:textSize="18sp"
+                            android:textStyle="bold" />
+                    </LinearLayout>
+
+                    <!-- 3. Uzaktan Bağlantı + TieneDiaga Panel Eşleştirme -->
+                    <LinearLayout
+                        android:id="@+id/layoutConfigRemote"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
                         android:orientation="vertical">
 
                         <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="@string/broadcaster_pin_label"
-                            android:textColor="@color/owl_text_secondary"
-                            android:textSize="12sp" />
+                            android:text="@string/broadcaster_remote_pin_title"
+                            android:textColor="@color/owl_text_primary"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
 
                         <TextView
-                            android:id="@+id/tvPairingPin"
-                            android:layout_width="wrap_content"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="4dp"
-                            android:letterSpacing="0.16"
-                            android:text="000 000"
-                            android:textColor="@color/owl_text_primary"
-                            android:textSize="26sp"
-                            android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <com.google.android.material.button.MaterialButton
-                        android:id="@+id/btnRefreshPin"
-                        style="?attr/materialButtonOutlinedStyle"
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/broadcaster_pin_refresh"
-                        android:textSize="12sp" />
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
-
-            <!-- Bağlı İzleyici Sayısı + Canlı Pil / Sıcaklık Kartı -->
-            <com.google.android.material.card.MaterialCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="12dp"
-                app:cardBackgroundColor="@color/owl_surface"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="0dp"
-                app:strokeColor="@color/owl_stroke"
-                app:strokeWidth="1dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="16dp">
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <TextView
-                            android:layout_width="0dp"
-                            android:layout_height="wrap_content"
-                            android:layout_weight="1"
-                            android:text="@string/broadcaster_viewers_label"
+                            android:text="@string/broadcaster_remote_pin_desc"
                             android:textColor="@color/owl_text_secondary"
-                            android:textSize="13sp" />
+                            android:textSize="11sp" />
+
+                        <EditText
+                            android:id="@+id/etRemotePin"
+                            android:layout_width="match_parent"
+                            android:layout_height="52dp"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_input_dark"
+                            android:gravity="center"
+                            android:hint="@string/viewer_pin_hint"
+                            android:importantForAutofill="no"
+                            android:inputType="numberPassword"
+                            android:letterSpacing="0.3"
+                            android:maxLength="6"
+                            android:paddingHorizontal="16dp"
+                            android:textColor="@color/owl_text_primary"
+                            android:textColorHint="@color/owl_text_secondary"
+                            android:textSize="18sp"
+                            android:textStyle="bold" />
+
+                        <!-- Uzak IP:Port ve Paylaşım -->
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginVertical="14dp"
+                            android:background="@color/owl_border_dark" />
+
+                        <LinearLayout
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/broadcaster_remote_ip_label"
+                                android:textColor="@color/owl_text_secondary"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/btnRefreshRemoteIp"
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:clickable="true"
+                                android:focusable="true"
+                                android:paddingHorizontal="6dp"
+                                android:paddingVertical="4dp"
+                                android:text="@string/action_refresh"
+                                android:textColor="@color/owl_amber"
+                                android:textSize="11sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
                         <TextView
-                            android:id="@+id/tvConnectedViewers"
+                            android:id="@+id/tvRemoteIp"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="8dp"
+                            android:background="@drawable/bg_input_dark"
+                            android:fontFamily="monospace"
+                            android:gravity="center"
+                            android:paddingHorizontal="14dp"
+                            android:paddingVertical="12dp"
+                            android:text="192.168.1.1:41890"
+                            android:textColor="@color/owl_emerald"
+                            android:textSize="13sp"
+                            android:textStyle="bold" />
+
+                        <LinearLayout
+                            android:id="@+id/btnShareRemoteIp"
+                            android:layout_width="match_parent"
+                            android:layout_height="44dp"
+                            android:layout_marginTop="10dp"
+                            android:background="@drawable/bg_card_amber_active"
+                            android:clickable="true"
+                            android:focusable="true"
+                            android:gravity="center"
+                            android:orientation="horizontal">
+
+                            <ImageView
+                                android:layout_width="16dp"
+                                android:layout_height="16dp"
+                                android:contentDescription="@string/action_share_ip"
+                                android:src="@drawable/ic_share"
+                                app:tint="@color/owl_amber" />
+
+                            <TextView
+                                android:layout_width="wrap_content"
+                                android:layout_height="wrap_content"
+                                android:layout_marginStart="8dp"
+                                android:text="@string/action_share_ip"
+                                android:textColor="@color/owl_amber"
+                                android:textSize="12sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
+
+                        <!-- TieneDiaga Panel Eşleştirme -->
+                        <View
+                            android:layout_width="match_parent"
+                            android:layout_height="1dp"
+                            android:layout_marginVertical="16dp"
+                            android:background="@color/owl_border_dark" />
+
+                        <TextView
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
-                            android:text="0 izleyici"
-                            android:textColor="@color/owl_text_primary"
-                            android:textSize="15sp"
+                            android:text="@string/broadcaster_cloud_pair_title"
+                            android:textColor="@color/owl_cyan"
+                            android:textSize="13sp"
                             android:textStyle="bold" />
-                    </LinearLayout>
-
-                    <LinearLayout
-                        android:layout_width="match_parent"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="12dp"
-                        android:gravity="center_vertical"
-                        android:orientation="horizontal">
-
-                        <ImageView
-                            android:id="@+id/ivBroadcasterLiveBattery"
-                            android:layout_width="18dp"
-                            android:layout_height="18dp"
-                            android:contentDescription="@string/broadcaster_telemetry_label"
-                            android:src="@drawable/ic_battery" />
 
                         <TextView
-                            android:id="@+id/tvBroadcasterLiveTelemetry"
-                            android:layout_width="0dp"
+                            android:id="@+id/tvCloudPairStatus"
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginStart="6dp"
-                            android:layout_weight="1"
-                            android:text="@string/viewer_battery_unknown"
-                            android:textColor="@color/owl_text_primary"
-                            android:textSize="14sp"
-                            android:textStyle="bold" />
+                            android:layout_marginTop="4dp"
+                            android:text="@string/broadcaster_cloud_status_unpaired"
+                            android:textColor="@color/owl_text_secondary"
+                            android:textSize="11sp" />
+
+                        <!-- Eşleşmemiş Durum -->
+                        <LinearLayout
+                            android:id="@+id/layoutCloudUnpaired"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <EditText
+                                android:id="@+id/etCloudPairCode"
+                                android:layout_width="0dp"
+                                android:layout_height="46dp"
+                                android:layout_weight="1"
+                                android:background="@drawable/bg_input_dark"
+                                android:gravity="center"
+                                android:hint="@string/broadcaster_cloud_pair_hint"
+                                android:importantForAutofill="no"
+                                android:inputType="number"
+                                android:letterSpacing="0.2"
+                                android:maxLength="6"
+                                android:paddingHorizontal="12dp"
+                                android:textColor="@color/owl_text_primary"
+                                android:textColorHint="@color/owl_text_secondary"
+                                android:textSize="14sp"
+                                android:textStyle="bold" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnCloudPair"
+                                android:layout_width="wrap_content"
+                                android:layout_height="46dp"
+                                android:layout_marginStart="8dp"
+                                android:text="@string/broadcaster_cloud_btn_pair"
+                                android:textColor="@color/owl_text_on_accent"
+                                android:textSize="12sp"
+                                app:backgroundTint="@color/owl_cyan"
+                                app:cornerRadius="14dp" />
+                        </LinearLayout>
+
+                        <!-- Eşleşmiş Durum -->
+                        <LinearLayout
+                            android:id="@+id/layoutCloudPaired"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal"
+                            android:visibility="gone">
+
+                            <TextView
+                                android:id="@+id/tvCloudPairedDevice"
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:textColor="@color/owl_emerald"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnCloudUnpair"
+                                style="?attr/materialButtonOutlinedStyle"
+                                android:layout_width="wrap_content"
+                                android:layout_height="40dp"
+                                android:text="@string/broadcaster_cloud_btn_unpair"
+                                android:textColor="@color/owl_red"
+                                android:textSize="11sp"
+                                app:cornerRadius="12dp"
+                                app:strokeColor="@color/owl_red" />
+                        </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
+            </LinearLayout>
+        </ScrollView>
 
-            <!-- Yayını Başlat / Durdur Ana Butonu -->
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnToggleBroadcast"
+        <!-- Sabit Alt Amber CTA: Yayını Başlat -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:background="@color/owl_oled"
+            android:orientation="vertical"
+            android:paddingHorizontal="20dp"
+            android:paddingTop="12dp"
+            android:paddingBottom="20dp">
+
+            <View
                 android:layout_width="match_parent"
-                android:layout_height="54dp"
-                android:layout_marginTop="18dp"
+                android:layout_height="1dp"
+                android:layout_marginBottom="12dp"
+                android:background="@color/owl_border_dark" />
+
+            <com.google.android.material.button.MaterialButton
+                android:id="@+id/btnStartBroadcast"
+                android:layout_width="match_parent"
+                android:layout_height="56dp"
                 android:text="@string/broadcaster_btn_start"
+                android:textColor="@color/owl_text_on_accent"
                 android:textSize="15sp"
-                android:textStyle="bold" />
-
-            <!-- OLED Tam Siyah Tasarruf Perdesi Butonu -->
-            <com.google.android.material.button.MaterialButton
-                android:id="@+id/btnOledBlackCurtain"
-                style="?attr/materialButtonOutlinedStyle"
-                android:layout_width="match_parent"
-                android:layout_height="48dp"
-                android:layout_marginTop="10dp"
-                android:text="@string/broadcaster_btn_oled_curtain"
-                android:textSize="13sp" />
-
-            <!-- Ekranı Kapatıp Kilitleyerek Yayın Yapma Notu -->
-            <com.google.android.material.card.MaterialCardView
-                android:layout_width="match_parent"
-                android:layout_height="wrap_content"
-                android:layout_marginTop="16dp"
-                app:cardBackgroundColor="@color/owl_surface_elevated"
-                app:cardCornerRadius="12dp"
-                app:cardElevation="0dp"
-                app:strokeColor="@color/owl_stroke"
-                app:strokeWidth="1dp">
-
-                <LinearLayout
-                    android:layout_width="match_parent"
-                    android:layout_height="wrap_content"
-                    android:orientation="vertical"
-                    android:padding="14dp">
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:text="@string/broadcaster_screen_off_note_title"
-                        android:textColor="@color/owl_accent"
-                        android:textSize="13sp"
-                        android:textStyle="bold" />
-
-                    <TextView
-                        android:layout_width="wrap_content"
-                        android:layout_height="wrap_content"
-                        android:layout_marginTop="4dp"
-                        android:text="@string/broadcaster_screen_off_note_body"
-                        android:textColor="@color/owl_text_secondary"
-                        android:textSize="12sp" />
-                </LinearLayout>
-            </com.google.android.material.card.MaterialCardView>
+                android:textStyle="bold"
+                app:backgroundTint="@color/owl_amber"
+                app:cornerRadius="18dp" />
         </LinearLayout>
-    </ScrollView>
+    </LinearLayout>
 
-    <!-- OLED Tam Siyah Tasarruf Perdesi (#000000 Dokunmatik Korumalı Katman) -->
-    <FrameLayout
-        android:id="@+id/overlayOledBlack"
+    <!-- ============================================================ -->
+    <!-- AŞAMA 2: AKTİF GİZLİ YAYIN (TAM SİYAH #000000, ÖNİZLEMESİZ!) -->
+    <!-- ============================================================ -->
+    <LinearLayout
+        android:id="@+id/layoutActiveBroadcast"
         android:layout_width="match_parent"
         android:layout_height="match_parent"
-        android:background="#000000"
-        android:clickable="true"
-        android:focusable="true"
+        android:background="@color/owl_black"
+        android:orientation="vertical"
+        android:paddingHorizontal="20dp"
+        android:paddingTop="18dp"
+        android:paddingBottom="24dp"
         android:visibility="gone">
 
-        <TextView
-            android:id="@+id/tvOledCurtainHint"
-            android:layout_width="wrap_content"
+        <!-- Üst Durum Hapı: Kırmızı Nokta YAYINDA + Mod + Kamera -->
+        <LinearLayout
+            android:layout_width="match_parent"
             android:layout_height="wrap_content"
-            android:layout_gravity="center"
-            android:gravity="center"
-            android:padding="24dp"
-            android:text="@string/broadcaster_oled_curtain_hint"
-            android:textColor="#33FFFFFF"
-            android:textSize="13sp" />
-    </FrameLayout>
+            android:background="@drawable/bg_card_dark"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="16dp"
+            android:paddingVertical="12dp">
+
+            <View
+                android:layout_width="10dp"
+                android:layout_height="10dp"
+                android:background="@drawable/bg_dot_red" />
+
+            <TextView
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:layout_weight="1"
+                android:letterSpacing="0.08"
+                android:text="@string/broadcaster_live_badge"
+                android:textColor="@color/owl_text_primary"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvActiveModeBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:background="@drawable/bg_input_dark"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp"
+                android:text="@string/mode_remote"
+                android:textColor="@color/owl_amber"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+
+            <TextView
+                android:id="@+id/tvActiveCamBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:background="@drawable/bg_input_dark"
+                android:paddingHorizontal="10dp"
+                android:paddingVertical="4dp"
+                android:text="@string/camera_rear"
+                android:textColor="@color/owl_text_secondary"
+                android:textSize="11sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Canlı Telemetri & Bulut Durum Özeti -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="12dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="4dp">
+
+            <ImageView
+                android:id="@+id/ivActiveBattery"
+                android:layout_width="16dp"
+                android:layout_height="16dp"
+                android:contentDescription="@string/broadcaster_telemetry_label"
+                android:src="@drawable/ic_battery"
+                app:tint="@color/owl_emerald" />
+
+            <TextView
+                android:id="@+id/tvActiveTelemetry"
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="6dp"
+                android:layout_weight="1"
+                android:text="@string/viewer_battery_unknown"
+                android:textColor="@color/owl_text_secondary"
+                android:textSize="12sp" />
+        </LinearLayout>
+
+        <TextView
+            android:id="@+id/tvActiveStreamStats"
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="4dp"
+            android:paddingHorizontal="4dp"
+            android:text="@string/broadcaster_status_idle"
+            android:textColor="@color/owl_text_secondary"
+            android:textSize="11sp" />
+
+        <!-- Bağlı Cihazlar Başlığı + Gizlilik Bildirimi + Sayı Rozeti -->
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:layout_marginTop="20dp"
+            android:gravity="center_vertical"
+            android:orientation="horizontal"
+            android:paddingHorizontal="4dp">
+
+            <LinearLayout
+                android:layout_width="0dp"
+                android:layout_height="wrap_content"
+                android:layout_weight="1"
+                android:orientation="vertical">
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:text="@string/broadcaster_connected_devices_title"
+                    android:textColor="@color/owl_text_primary"
+                    android:textSize="14sp"
+                    android:textStyle="bold" />
+
+                <TextView
+                    android:layout_width="wrap_content"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="2dp"
+                    android:text="@string/broadcaster_privacy_notice"
+                    android:textColor="@color/owl_text_secondary"
+                    android:textSize="11sp" />
+            </LinearLayout>
+
+            <TextView
+                android:id="@+id/tvConnectedCountBadge"
+                android:layout_width="wrap_content"
+                android:layout_height="wrap_content"
+                android:layout_marginStart="10dp"
+                android:background="@drawable/bg_card_emerald_active"
+                android:fontFamily="monospace"
+                android:paddingHorizontal="12dp"
+                android:paddingVertical="4dp"
+                android:text="0"
+                android:textColor="@color/owl_emerald"
+                android:textSize="12sp"
+                android:textStyle="bold" />
+        </LinearLayout>
+
+        <!-- Bağlı Cihaz Listesi -->
+        <ScrollView
+            android:layout_width="match_parent"
+            android:layout_height="0dp"
+            android:layout_marginTop="14dp"
+            android:layout_weight="1"
+            android:fillViewport="true">
+
+            <LinearLayout
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:orientation="vertical">
+
+                <LinearLayout
+                    android:id="@+id/containerConnectedDevices"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:orientation="vertical" />
+
+                <TextView
+                    android:id="@+id/tvEmptyConnectedDevices"
+                    android:layout_width="match_parent"
+                    android:layout_height="wrap_content"
+                    android:layout_marginTop="36dp"
+                    android:gravity="center"
+                    android:text="@string/broadcaster_no_connected_devices"
+                    android:textColor="@color/owl_text_secondary"
+                    android:textSize="12sp" />
+            </LinearLayout>
+        </ScrollView>
+
+        <!-- Sabit Alt Kırmızı Buton: Yayını Durdur -->
+        <com.google.android.material.button.MaterialButton
+            android:id="@+id/btnStopBroadcast"
+            android:layout_width="match_parent"
+            android:layout_height="56dp"
+            android:layout_marginTop="12dp"
+            android:text="@string/broadcaster_btn_stop"
+            android:textColor="#FFFFFF"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            app:backgroundTint="@color/owl_red"
+            app:cornerRadius="18dp" />
+    </LinearLayout>
 
 </FrameLayout>

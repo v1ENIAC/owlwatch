@@ -1,11 +1,19 @@
 package tr.net.projecttienediagadv.owlwatch.ui
 
+import android.Manifest
+import android.annotation.SuppressLint
+import android.bluetooth.BluetoothManager
+import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.os.Build
 import android.os.Bundle
 import android.view.SurfaceHolder
 import android.view.View
+import android.widget.LinearLayout
+import android.widget.TextView
 import android.widget.Toast
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
@@ -17,6 +25,8 @@ import tr.net.projecttienediagadv.owlwatch.R
 import tr.net.projecttienediagadv.owlwatch.data.BluetoothQuality
 import tr.net.projecttienediagadv.owlwatch.data.OwlwatchPreferences
 import tr.net.projecttienediagadv.owlwatch.databinding.ActivityViewerBinding
+import tr.net.projecttienediagadv.owlwatch.net.ClosedNetworkTransport
+import tr.net.projecttienediagadv.owlwatch.net.DiscoveredDevice
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetry
 import tr.net.projecttienediagadv.owlwatch.power.ThermalLevel
 
@@ -137,12 +147,10 @@ object BatteryTelemetryFormatter {
 }
 
 /**
- * İzleyici ekranı:
- * - Tam ekran destekli [android.view.SurfaceView] video gösterimi
- * - Üst telemetri şeridi (yayıncı pil yüzdesi + şarj simgesi, aktif mod/çözünürlük/FPS, termal uyarı rozeti)
- * - 6 butonlu alt kontrol çubuğu:
- *   Kulaklık, Mikrofon (açıkken kulaklık otomatik geçici susturulur), Flaş,
- *   90° Döndürme, Tam Ekran (Immersive Mode), Bağlantıyı Kes (Kırmızı X)
+ * İzleyici ekranı (2 aşamalı: Kurulum -> Canlı İzleme):
+ * - Kurulum: Bluetooth / Kapalı Devre / Uzaktan bağlantı seçimi, yerel ağ keşfi, panodan IP yapıştırma
+ * - Canlı İzleme: Tam ekran `SurfaceView`, üst `CANLI` + mod ikonu + yalnızca Bluetooth'ta görünür `SD`/`HD` butonu + yayıncı pil göstergesi,
+ *   mikrofon açıkken `Konuşuluyor…` hapı (yarı-çift yönlü çakışmasız ses), tam ekrandan çıkış yüzen butonu ve 6 butonlu cam kontrol çubuğu.
  */
 class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
@@ -150,21 +158,25 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         fun onHeadphonesListeningChanged(enabled: Boolean) {}
         fun onMicrophoneTalkChanged(enabled: Boolean) {}
         fun onBroadcasterFlashChanged(enabled: Boolean) {}
+        fun onBluetoothQualityChanged(quality: BluetoothQuality) {}
         fun onDisconnectRequested() {}
     }
 
     private lateinit var binding: ActivityViewerBinding
     private lateinit var preferences: OwlwatchPreferences
 
+    private var closedNetworkTransport: ClosedNetworkTransport? = null
     private val rotationState = ViewerRotationState()
     private var selectedMode: MainActivity.BroadcastMode = MainActivity.BroadcastMode.CLOSED_NETWORK
+    private var selectedBtDeviceName: String? = null
+    private var discoveredLocalDevice: DiscoveredDevice? = null
 
+    private var isConnectedToStream: Boolean = false
     private var userWantsHeadphonesListening: Boolean = true
     private var isMicActive: Boolean = false
     private var isHeadphonesTemporarilyMutedByMic: Boolean = false
     private var isFlashEnabled: Boolean = false
     private var isFullscreenImmersive: Boolean = false
-    private var chromeVisible: Boolean = true
 
     var commandListener: ControlCommandListener? = null
 
@@ -178,19 +190,30 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         selectedMode = parseModeExtra(intent.getStringExtra(EXTRA_BROADCAST_MODE))
 
         binding.videoSurfaceView.holder.addCallback(this)
-        binding.videoSurfaceView.setOnClickListener {
-            if (isFullscreenImmersive) {
-                setChromeVisibility(!chromeVisible)
-            }
-        }
 
-        setupControlBar()
-        renderInitialTelemetry()
-        renderAudioAndControlStates()
+        setupSetupStage()
+        setupActiveControlBar()
+        renderViewerModeSelector()
+        loadPairedBluetoothDevices()
+        renderStage()
+    }
+
+    override fun onStart() {
+        super.onStart()
+        if (!isConnectedToStream && selectedMode == MainActivity.BroadcastMode.CLOSED_NETWORK) {
+            startLocalDiscovery()
+        }
+    }
+
+    override fun onStop() {
+        closedNetworkTransport?.stopDiscovery()
+        super.onStop()
     }
 
     override fun onDestroy() {
         exitImmersiveMode()
+        closedNetworkTransport?.release()
+        closedNetworkTransport = null
         super.onDestroy()
     }
 
@@ -205,11 +228,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     /**
      * Yayıncıdan gelen anlık pil ve termal telemetri paketini üst şeride yansıtır.
      */
-    fun updateBroadcasterTelemetry(
-        telemetry: BatteryTelemetry,
-        resolutionLabel: String? = null,
-        fps: Int? = null
-    ) {
+    fun updateBroadcasterTelemetry(telemetry: BatteryTelemetry) {
         val formatted = BatteryTelemetryFormatter.format(telemetry)
         binding.tvBroadcasterBattery.text = formatted.displayText
         binding.tvBroadcasterBattery.setTextColor(formatted.colorArgb)
@@ -217,13 +236,6 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             binding.ivBroadcasterBattery,
             ColorStateList.valueOf(formatted.colorArgb)
         )
-
-        if (resolutionLabel != null || fps != null) {
-            val modeText = resolveModeDisplayName(selectedMode)
-            val resText = resolutionLabel ?: defaultResolutionLabel(selectedMode)
-            val fpsText = fps?.let { "$it FPS" } ?: defaultFpsLabel(selectedMode)
-            binding.tvStreamMetrics.text = "$modeText • $resText • $fpsText"
-        }
 
         when {
             telemetry.thermalLevel == ThermalLevel.CRITICAL -> {
@@ -244,17 +256,270 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun setupControlBar() {
+    private fun setupSetupStage() {
+        binding.btnViewerBack.setOnClickListener { finish() }
+        binding.btnViewerSettings.setOnClickListener {
+            startActivity(Intent(this, SettingsActivity::class.java))
+        }
+
+        binding.cardViewerModeBt.setOnClickListener {
+            selectedMode = MainActivity.BroadcastMode.BLUETOOTH
+            closedNetworkTransport?.stopDiscovery()
+            renderViewerModeSelector()
+            loadPairedBluetoothDevices()
+        }
+        binding.cardViewerModeLocal.setOnClickListener {
+            selectedMode = MainActivity.BroadcastMode.CLOSED_NETWORK
+            renderViewerModeSelector()
+            startLocalDiscovery()
+        }
+        binding.cardViewerModeRemote.setOnClickListener {
+            selectedMode = MainActivity.BroadcastMode.REMOTE
+            closedNetworkTransport?.stopDiscovery()
+            renderViewerModeSelector()
+        }
+
+        binding.btnPasteIp.setOnClickListener {
+            pasteIpFromClipboard()
+        }
+
+        binding.btnConnectStream.setOnClickListener {
+            connectToStream()
+        }
+    }
+
+    private fun renderViewerModeSelector() {
+        val emerald = ContextCompat.getColor(this, R.color.owl_emerald)
+        val muted = ContextCompat.getColor(this, R.color.owl_text_secondary)
+
+        fun styleCard(active: Boolean, card: View, icon: android.widget.ImageView, label: TextView) {
+            card.setBackgroundResource(if (active) R.drawable.bg_card_emerald_active else R.drawable.bg_card_dark)
+            val tint = if (active) emerald else muted
+            ImageViewCompat.setImageTintList(icon, ColorStateList.valueOf(tint))
+            label.setTextColor(tint)
+        }
+
+        styleCard(
+            selectedMode == MainActivity.BroadcastMode.BLUETOOTH,
+            binding.cardViewerModeBt,
+            binding.ivViewerModeBt,
+            binding.tvViewerModeBt
+        )
+        styleCard(
+            selectedMode == MainActivity.BroadcastMode.CLOSED_NETWORK,
+            binding.cardViewerModeLocal,
+            binding.ivViewerModeLocal,
+            binding.tvViewerModeLocal
+        )
+        styleCard(
+            selectedMode == MainActivity.BroadcastMode.REMOTE,
+            binding.cardViewerModeRemote,
+            binding.ivViewerModeRemote,
+            binding.tvViewerModeRemote
+        )
+
+        binding.layoutViewerConfigBt.visibility =
+            if (selectedMode == MainActivity.BroadcastMode.BLUETOOTH) View.VISIBLE else View.GONE
+        binding.layoutViewerConfigLocal.visibility =
+            if (selectedMode == MainActivity.BroadcastMode.CLOSED_NETWORK) View.VISIBLE else View.GONE
+        binding.layoutViewerConfigRemote.visibility =
+            if (selectedMode == MainActivity.BroadcastMode.REMOTE) View.VISIBLE else View.GONE
+    }
+
+    @SuppressLint("MissingPermission")
+    private fun loadPairedBluetoothDevices() {
+        binding.containerViewerBtDevices.removeAllViews()
+
+        val hasBtPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+            ContextCompat.checkSelfPermission(
+                this,
+                Manifest.permission.BLUETOOTH_CONNECT
+            ) == PackageManager.PERMISSION_GRANTED
+
+        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+        val bonded = if (hasBtPermission) {
+            runCatching { btManager?.adapter?.bondedDevices.orEmpty() }.getOrDefault(emptySet())
+        } else {
+            emptySet()
+        }
+
+        if (bonded.isEmpty()) {
+            binding.tvViewerBtEmpty.visibility = View.VISIBLE
+            return
+        }
+
+        binding.tvViewerBtEmpty.visibility = View.GONE
+        val dp = resources.displayMetrics.density
+        bonded.forEach { device ->
+            val name = runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: device.address
+            if (selectedBtDeviceName == null) {
+                selectedBtDeviceName = name
+            }
+            val selected = selectedBtDeviceName == name
+            val row = TextView(this).apply {
+                text = if (selected) "●  $name" else "○  $name"
+                textSize = 13f
+                setTextColor(
+                    ContextCompat.getColor(
+                        this@ViewerActivity,
+                        if (selected) R.color.owl_emerald else R.color.owl_text_primary
+                    )
+                )
+                setBackgroundResource(
+                    if (selected) R.drawable.bg_card_emerald_active else R.drawable.bg_input_dark
+                )
+                setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = (8 * dp).toInt()
+                }
+                setOnClickListener {
+                    selectedBtDeviceName = name
+                    loadPairedBluetoothDevices()
+                }
+            }
+            binding.containerViewerBtDevices.addView(row)
+        }
+    }
+
+    private fun startLocalDiscovery() {
+        binding.tvLocalDiscoveryStatus.setText(R.string.viewer_local_scanning)
+        val transport = closedNetworkTransport ?: ClosedNetworkTransport(this).also {
+            closedNetworkTransport = it
+        }
+        transport.discoverBroadcasters(
+            enableUdpBroadcastFallback = true,
+            callback = object : ClosedNetworkTransport.DiscoveryCallback {
+                override fun onDeviceFound(device: DiscoveredDevice) {
+                    discoveredLocalDevice = device
+                    runOnUiThread {
+                        binding.tvLocalDiscoveryStatus.text =
+                            getString(R.string.viewer_local_found, "${device.name} (${device.hostAddress})")
+                    }
+                }
+            }
+        )
+    }
+
+    private fun pasteIpFromClipboard() {
+        val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val text = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
+        if (text.isNullOrEmpty()) {
+            Toast.makeText(this, R.string.viewer_clipboard_empty, Toast.LENGTH_SHORT).show()
+            return
+        }
+        binding.etViewerRemoteIp.setText(text)
+        Toast.makeText(this, R.string.viewer_clipboard_pasted, Toast.LENGTH_SHORT).show()
+    }
+
+    private fun connectToStream() {
+        when (selectedMode) {
+            MainActivity.BroadcastMode.BLUETOOTH -> {
+                if (selectedBtDeviceName.isNullOrBlank()) {
+                    Toast.makeText(this, R.string.viewer_bt_required, Toast.LENGTH_SHORT).show()
+                    return
+                }
+            }
+
+            MainActivity.BroadcastMode.CLOSED_NETWORK -> {
+                val pin = binding.etViewerLocalPin.text?.toString()?.trim().orEmpty()
+                if (pin.length < 4) {
+                    Toast.makeText(this, R.string.viewer_pin_required, Toast.LENGTH_SHORT).show()
+                    return
+                }
+            }
+
+            MainActivity.BroadcastMode.REMOTE -> {
+                val pin = binding.etViewerRemotePin.text?.toString()?.trim().orEmpty()
+                val ip = binding.etViewerRemoteIp.text?.toString()?.trim().orEmpty()
+                if (pin.length < 4) {
+                    Toast.makeText(this, R.string.viewer_pin_required, Toast.LENGTH_SHORT).show()
+                    return
+                }
+                if (ip.length < 7) {
+                    Toast.makeText(this, R.string.viewer_ip_required, Toast.LENGTH_SHORT).show()
+                    return
+                }
+            }
+        }
+
+        closedNetworkTransport?.stopDiscovery()
+        isConnectedToStream = true
+        isMicActive = false
+        userWantsHeadphonesListening = true
+        isHeadphonesTemporarilyMutedByMic = false
+        isFlashEnabled = false
+        isFullscreenImmersive = false
+        rotationState.reset()
+
+        configureActiveViewerHeader()
+        renderAudioAndControlStates()
+        renderStage()
+    }
+
+    private fun configureActiveViewerHeader() {
+        val modeIconRes = when (selectedMode) {
+            MainActivity.BroadcastMode.BLUETOOTH -> R.drawable.ic_bluetooth
+            MainActivity.BroadcastMode.CLOSED_NETWORK -> R.drawable.ic_local_shield
+            MainActivity.BroadcastMode.REMOTE -> R.drawable.ic_remote_globe
+        }
+        binding.ivViewerModeIcon.setImageResource(modeIconRes)
+
+        // Yalnızca Bluetooth modunda SD / HD kalite butonu görünür
+        if (selectedMode == MainActivity.BroadcastMode.BLUETOOTH) {
+            binding.btnBtQuality.visibility = View.VISIBLE
+            renderBluetoothQualityBadge()
+        } else {
+            binding.btnBtQuality.visibility = View.GONE
+        }
+
+        binding.tvBroadcasterBattery.setText(R.string.viewer_battery_unknown)
+        binding.tvThermalBadge.visibility = View.GONE
+    }
+
+    private fun renderBluetoothQualityBadge() {
+        val isHd = preferences.bluetoothProfile == BluetoothQuality.HD_3FPS
+        binding.btnBtQuality.setText(if (isHd) R.string.viewer_bt_quality_hd else R.string.viewer_bt_quality_sd)
+        binding.btnBtQuality.setTextColor(
+            ContextCompat.getColor(
+                this,
+                if (isHd) R.color.owl_amber else R.color.owl_text_primary
+            )
+        )
+        binding.btnBtQuality.setBackgroundResource(
+            if (isHd) R.drawable.bg_card_amber_active else R.drawable.bg_pill_dark
+        )
+    }
+
+    private fun setupActiveControlBar() {
+        binding.btnBtQuality.setOnClickListener {
+            val next = if (preferences.bluetoothProfile == BluetoothQuality.HD_3FPS) {
+                BluetoothQuality.SD_5FPS
+            } else {
+                BluetoothQuality.HD_3FPS
+            }
+            preferences.bluetoothProfile = next
+            renderBluetoothQualityBadge()
+            commandListener?.onBluetoothQualityChanged(next)
+            val label = getString(
+                if (next == BluetoothQuality.HD_3FPS) R.string.viewer_bt_quality_hd else R.string.viewer_bt_quality_sd
+            )
+            Toast.makeText(this, getString(R.string.viewer_bt_quality_toast, label), Toast.LENGTH_SHORT).show()
+        }
+
+        binding.btnControlMic.setOnClickListener {
+            toggleMicrophoneTalk()
+        }
+
         binding.btnControlHeadphones.setOnClickListener {
             userWantsHeadphonesListening = !userWantsHeadphonesListening
             if (!isMicActive) {
                 commandListener?.onHeadphonesListeningChanged(userWantsHeadphonesListening)
             }
             renderAudioAndControlStates()
-        }
-
-        binding.btnControlMic.setOnClickListener {
-            toggleMicrophoneTalk()
         }
 
         binding.btnControlFlash.setOnClickListener {
@@ -279,18 +544,15 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
 
         binding.btnControlFullscreen.setOnClickListener {
-            isFullscreenImmersive = !isFullscreenImmersive
-            if (isFullscreenImmersive) {
-                enterImmersiveMode()
-            } else {
-                exitImmersiveMode()
-                setChromeVisibility(true)
-            }
-            renderAudioAndControlStates()
+            setFullscreenState(true)
+        }
+
+        binding.btnExitFullscreen.setOnClickListener {
+            setFullscreenState(false)
         }
 
         binding.btnControlDisconnect.setOnClickListener {
-            disconnectAndFinish()
+            disconnectToSetup()
         }
     }
 
@@ -318,67 +580,57 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         renderAudioAndControlStates()
     }
 
-    private fun renderInitialTelemetry() {
-        val modeText = resolveModeDisplayName(selectedMode)
-        val resText = defaultResolutionLabel(selectedMode)
-        val fpsText = defaultFpsLabel(selectedMode)
-        binding.tvStreamMetrics.text = "$modeText • $resText • $fpsText"
-        binding.tvBroadcasterBattery.setText(R.string.viewer_battery_unknown)
-        binding.tvThermalBadge.visibility = View.GONE
-    }
-
     private fun renderAudioAndControlStates() {
-        val accent = ContextCompat.getColor(this, R.color.owl_accent)
+        val amber = ContextCompat.getColor(this, R.color.owl_amber)
+        val emerald = ContextCompat.getColor(this, R.color.owl_emerald)
         val primary = ContextCompat.getColor(this, R.color.owl_text_primary)
         val muted = ContextCompat.getColor(this, R.color.owl_text_secondary)
-        val micActiveColor = 0xFFEF4444.toInt()
-        val flashActiveColor = 0xFFFACC15.toInt()
 
         val effectiveHeadphonesActive = userWantsHeadphonesListening && !isMicActive
         ImageViewCompat.setImageTintList(
             binding.btnControlHeadphones,
-            ColorStateList.valueOf(if (effectiveHeadphonesActive) accent else muted)
+            ColorStateList.valueOf(if (effectiveHeadphonesActive) emerald else muted)
         )
         binding.btnControlHeadphones.alpha = if (isHeadphonesTemporarilyMutedByMic) 0.45f else 1.0f
 
         ImageViewCompat.setImageTintList(
             binding.btnControlMic,
-            ColorStateList.valueOf(if (isMicActive) micActiveColor else primary)
+            ColorStateList.valueOf(if (isMicActive) amber else primary)
         )
+        binding.tvTalkingIndicator.visibility = if (isMicActive) View.VISIBLE else View.GONE
 
         ImageViewCompat.setImageTintList(
             binding.btnControlFlash,
-            ColorStateList.valueOf(if (isFlashEnabled) flashActiveColor else primary)
+            ColorStateList.valueOf(if (isFlashEnabled) amber else primary)
         )
 
         ImageViewCompat.setImageTintList(
             binding.btnControlFullscreen,
-            ColorStateList.valueOf(if (isFullscreenImmersive) accent else primary)
+            ColorStateList.valueOf(if (isFullscreenImmersive) emerald else primary)
         )
+    }
 
-        when {
-            isMicActive -> {
-                binding.tvAudioStatusBanner.setText(R.string.viewer_audio_mic_active_muted)
-                binding.tvAudioStatusBanner.setTextColor(micActiveColor)
-            }
-
-            effectiveHeadphonesActive -> {
-                binding.tvAudioStatusBanner.setText(R.string.viewer_audio_headphones_active)
-                binding.tvAudioStatusBanner.setTextColor(accent)
-            }
-
-            else -> {
-                binding.tvAudioStatusBanner.setText(R.string.viewer_audio_muted)
-                binding.tvAudioStatusBanner.setTextColor(muted)
-            }
+    private fun setFullscreenState(fullscreen: Boolean) {
+        isFullscreenImmersive = fullscreen
+        if (fullscreen) {
+            enterImmersiveMode()
+            binding.topTelemetryBar.visibility = View.GONE
+            binding.bottomControlBar.visibility = View.GONE
+            binding.btnExitFullscreen.visibility = View.VISIBLE
+        } else {
+            exitImmersiveMode()
+            binding.topTelemetryBar.visibility = View.VISIBLE
+            binding.bottomControlBar.visibility = View.VISIBLE
+            binding.btnExitFullscreen.visibility = View.GONE
         }
+        renderAudioAndControlStates()
     }
 
     private fun applySurfaceRotation() {
         val surface = binding.videoSurfaceView
         surface.rotation = rotationState.currentDegrees.toFloat()
-        val rootW = binding.viewerRootContainer.width
-        val rootH = binding.viewerRootContainer.height
+        val rootW = binding.layoutViewerActive.width
+        val rootH = binding.layoutViewerActive.height
         if (rootW > 0 && rootH > 0 && rotationState.isAxisSwapped()) {
             val scale = minOf(rootW.toFloat() / rootH.toFloat(), rootH.toFloat() / rootW.toFloat())
             surface.scaleX = scale
@@ -401,15 +653,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         controller.show(WindowInsetsCompat.Type.systemBars())
     }
 
-    private fun setChromeVisibility(visible: Boolean) {
-        chromeVisible = visible
-        val vis = if (visible) View.VISIBLE else View.GONE
-        binding.topTelemetryBar.visibility = vis
-        binding.bottomControlBar.visibility = vis
-        binding.tvAudioStatusBanner.visibility = vis
-    }
-
-    private fun disconnectAndFinish() {
+    private fun disconnectToSetup() {
         if (isMicActive) {
             isMicActive = false
             commandListener?.onMicrophoneTalkChanged(false)
@@ -420,29 +664,18 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         commandListener?.onHeadphonesListeningChanged(false)
         commandListener?.onDisconnectRequested()
-        finish()
+
+        setFullscreenState(false)
+        isConnectedToStream = false
+        renderStage()
+        if (selectedMode == MainActivity.BroadcastMode.CLOSED_NETWORK) {
+            startLocalDiscovery()
+        }
     }
 
-    private fun resolveModeDisplayName(mode: MainActivity.BroadcastMode): String = when (mode) {
-        MainActivity.BroadcastMode.CLOSED_NETWORK -> getString(R.string.mode_closed_network)
-        MainActivity.BroadcastMode.REMOTE -> getString(R.string.mode_remote)
-        MainActivity.BroadcastMode.BLUETOOTH -> getString(R.string.mode_bluetooth)
-    }
-
-    private fun defaultResolutionLabel(mode: MainActivity.BroadcastMode): String = when (mode) {
-        MainActivity.BroadcastMode.CLOSED_NETWORK,
-        MainActivity.BroadcastMode.REMOTE -> "1080p"
-
-        MainActivity.BroadcastMode.BLUETOOTH ->
-            if (preferences.bluetoothProfile == BluetoothQuality.HD_3FPS) "1080p" else "360p"
-    }
-
-    private fun defaultFpsLabel(mode: MainActivity.BroadcastMode): String = when (mode) {
-        MainActivity.BroadcastMode.CLOSED_NETWORK,
-        MainActivity.BroadcastMode.REMOTE -> "30 FPS"
-
-        MainActivity.BroadcastMode.BLUETOOTH ->
-            if (preferences.bluetoothProfile == BluetoothQuality.HD_3FPS) "0–3 FPS" else "0–5 FPS"
+    private fun renderStage() {
+        binding.layoutViewerSetup.visibility = if (isConnectedToStream) View.GONE else View.VISIBLE
+        binding.layoutViewerActive.visibility = if (isConnectedToStream) View.VISIBLE else View.GONE
     }
 
     private fun parseModeExtra(raw: String?): MainActivity.BroadcastMode =

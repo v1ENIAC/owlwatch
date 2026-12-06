@@ -32,9 +32,10 @@ import kotlin.math.abs
  * CGNAT uyumlu canlı bulut yayıncısı.
  *
  * - Varsayılan 720p (`hd`), uzaktan `quality` komutuyla `sd` (480p) / `hd` (720p) / `fhd` (1080p) geçişi.
+ * - `useFrontCamera` ile ön (`LENS_FACING_FRONT`) veya arka (`LENS_FACING_BACK`) kamera desteği;
+ *   flaş donanımı olmayan ön kamerada `setTorchEnabled` güvenli no-op kalır.
  * - Kuyruk birikmesini önlemek için yalnızca en son yakalanan JPEG kareyi tutar (`AtomicReference`).
  * - Ağ RTT'sine göre adaptif 2–6 FPS pacing uygular.
- * - Piggyback dönen `FlashCommand` → `FLASH_MODE_TORCH`, `DisconnectCommand` → temiz durdurma.
  */
 class CloudFrameBroadcaster(
     private val context: Context,
@@ -59,6 +60,12 @@ class CloudFrameBroadcaster(
     private var flashEnabled: Boolean = false
 
     @Volatile
+    private var hasFlashUnit: Boolean = false
+
+    @Volatile
+    private var activeUseFrontCamera: Boolean = false
+
+    @Volatile
     private var activeSpec: QualitySpec = SPEC_HD
 
     @Volatile
@@ -73,13 +80,19 @@ class CloudFrameBroadcaster(
     private var uploadJob: Job? = null
 
     @SuppressLint("MissingPermission")
-    fun start(deviceBearerToken: String, initialPreset: String = "hd") {
+    fun start(
+        deviceBearerToken: String,
+        initialPreset: String = "hd",
+        useFrontCamera: Boolean = false
+    ) {
         require(deviceBearerToken.isNotBlank()) { "Cihaz Bearer jetonu gerekli." }
         if (!running.compareAndSet(false, true)) return
 
         activeToken = deviceBearerToken.trim()
         activeSpec = resolveQualitySpec(initialPreset)
+        activeUseFrontCamera = useFrontCamera
         flashEnabled = false
+        hasFlashUnit = false
         latestJpeg.set(null)
 
         val thread = HandlerThread("OwlwatchCloudCamera").apply { start() }
@@ -91,10 +104,25 @@ class CloudFrameBroadcaster(
         startUploadLoop()
     }
 
+    /**
+     * Flaş kontrolü. Flaş donanımı olmayan ön kamerada güvenli no-op olarak `false` döner.
+     */
+    fun setTorchEnabled(enabled: Boolean): Boolean {
+        if (!hasFlashUnit) {
+            flashEnabled = false
+            return false
+        }
+        if (flashEnabled == enabled) return true
+        flashEnabled = enabled
+        updateFlashOnCamera()
+        return true
+    }
+
     fun stop() {
-        if (!running.compareAndSet(false, true) && !running.getAndSet(false)) return
-        running.set(false)
+        if (!running.getAndSet(false)) return
         latestJpeg.set(null)
+        flashEnabled = false
+        hasFlashUnit = false
 
         uploadJob?.cancel()
         uploadJob = null
@@ -129,12 +157,16 @@ class CloudFrameBroadcaster(
             stop()
             return
         }
-        val cameraId = selectBackCameraId(manager)
+        val cameraId = selectCameraId(manager, activeUseFrontCamera)
         if (cameraId == null) {
-            listener.onError("Kullanılabilir arka kamera bulunamadı.", fatal = true)
+            listener.onError("Kullanılabilir kamera bulunamadı.", fatal = true)
             stop()
             return
         }
+
+        hasFlashUnit = runCatching {
+            manager.getCameraCharacteristics(cameraId).get(CameraCharacteristics.FLASH_INFO_AVAILABLE) == true
+        }.getOrDefault(false)
 
         runCatching {
             manager.openCamera(
@@ -254,10 +286,12 @@ class CloudFrameBroadcaster(
                 addTarget(reader.surface)
                 set(CaptureRequest.CONTROL_AF_MODE, CaptureRequest.CONTROL_AF_MODE_CONTINUOUS_VIDEO)
                 set(CaptureRequest.CONTROL_AE_MODE, CaptureRequest.CONTROL_AE_MODE_ON)
-                set(
-                    CaptureRequest.FLASH_MODE,
-                    if (flashEnabled) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
-                )
+                if (hasFlashUnit) {
+                    set(
+                        CaptureRequest.FLASH_MODE,
+                        if (flashEnabled) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
+                    )
+                }
                 set(CaptureRequest.JPEG_QUALITY, activeSpec.jpegQuality)
             }
             session.setRepeatingRequest(builder.build(), null, handler)
@@ -265,6 +299,7 @@ class CloudFrameBroadcaster(
     }
 
     private fun updateFlashOnCamera() {
+        if (!hasFlashUnit) return
         val handler = cameraHandler ?: return
         handler.post {
             synchronized(lock) {
@@ -282,7 +317,7 @@ class CloudFrameBroadcaster(
         activeSpec = next
         val handler = cameraHandler ?: return
         val manager = context.getSystemService(Context.CAMERA_SERVICE) as? CameraManager ?: return
-        val cameraId = selectBackCameraId(manager) ?: return
+        val cameraId = selectCameraId(manager, activeUseFrontCamera) ?: return
         handler.post {
             val camera = synchronized(lock) { cameraDevice } ?: return@post
             configureSessionLocked(camera, manager, cameraId, handler)
@@ -311,20 +346,17 @@ class CloudFrameBroadcaster(
                         battery = telemetry?.levelPercent ?: -1,
                         isCharging = telemetry?.isCharging ?: false,
                         tempC = telemetry?.temperatureCelsius,
-                        flashOn = flashEnabled,
+                        flashOn = hasFlashUnit && flashEnabled,
                         mode = activeSpec.preset
                     )
                     consecutiveErrors = 0
-                    listener.onFramePushed(result.seq, result.rttMs, flashEnabled, activeSpec.preset)
+                    listener.onFramePushed(result.seq, result.rttMs, hasFlashUnit && flashEnabled, activeSpec.preset)
 
                     // Piggyback komutları işle
                     for (cmd in result.commands) {
                         when (cmd) {
                             is RemoteCommand.FlashCommand -> {
-                                if (flashEnabled != cmd.enabled) {
-                                    flashEnabled = cmd.enabled
-                                    updateFlashOnCamera()
-                                }
+                                setTorchEnabled(cmd.enabled)
                             }
                             is RemoteCommand.QualityCommand -> {
                                 switchQualityPreset(cmd.preset)
@@ -337,7 +369,7 @@ class CloudFrameBroadcaster(
                         }
                     }
 
-                    // Ağ RTT'sine göre adaptif 2–6 FPS pacing (166 ms .. 500 ms)
+                    // Ağ RTT'sine göre adaptif 2–6 FPS pacing (170 ms .. 500 ms)
                     targetIntervalMs = when {
                         result.rttMs < 120L -> 170L // ~6 FPS
                         result.rttMs < 250L -> 250L // ~4 FPS
@@ -360,11 +392,16 @@ class CloudFrameBroadcaster(
         }
     }
 
-    private fun selectBackCameraId(manager: CameraManager): String? {
+    private fun selectCameraId(manager: CameraManager, useFrontCamera: Boolean): String? {
         val ids = runCatching { manager.cameraIdList }.getOrNull() ?: return null
+        val desiredFacing = if (useFrontCamera) {
+            CameraCharacteristics.LENS_FACING_FRONT
+        } else {
+            CameraCharacteristics.LENS_FACING_BACK
+        }
         for (id in ids) {
             val chars = runCatching { manager.getCameraCharacteristics(id) }.getOrNull() ?: continue
-            if (chars.get(CameraCharacteristics.LENS_FACING) == CameraCharacteristics.LENS_FACING_BACK) {
+            if (chars.get(CameraCharacteristics.LENS_FACING) == desiredFacing) {
                 return id
             }
         }

@@ -1,14 +1,30 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <!-- OLED dostu, minimum ekran gücü tüketen koyu palet -->
+    <!-- Owlwatch v0.3.0 OLED Koyu Tasarım Sistemi -->
     <color name="owl_black">#000000</color>
-    <color name="owl_surface">#101317</color>
-    <color name="owl_surface_elevated">#181D24</color>
-    <color name="owl_stroke">#262E38</color>
+    <color name="owl_oled">#0A0E14</color>
+    <color name="owl_surface">#141B24</color>
+    <color name="owl_card">#141B24</color>
+    <color name="owl_surface_elevated">#1A2330</color>
+    <color name="owl_card_hover">#1A2330</color>
+    <color name="owl_stroke">#232E3D</color>
+    <color name="owl_border_dark">#232E3D</color>
 
-    <color name="owl_accent">#2DD4BF</color>
-    <color name="owl_accent_muted">#134E4A</color>
+    <color name="owl_accent">#F59E0B</color>
+    <color name="owl_accent_muted">#3D2B0D</color>
+    <color name="owl_amber">#F59E0B</color>
+    <color name="owl_amber_surface">#26F59E0B</color>
+    <color name="owl_amber_border">#80F59E0B</color>
 
-    <color name="owl_text_primary">#E5E7EB</color>
-    <color name="owl_text_secondary">#9CA3AF</color>
+    <color name="owl_emerald">#10B981</color>
+    <color name="owl_emerald_surface">#2610B981</color>
+    <color name="owl_emerald_border">#8010B981</color>
+
+    <color name="owl_red">#EF4444</color>
+    <color name="owl_red_surface">#26EF4444</color>
+    <color name="owl_cyan">#22D3EE</color>
+
+    <color name="owl_text_primary">#F1F5F9</color>
+    <color name="owl_text_secondary">#94A3B8</color>
+    <color name="owl_text_on_accent">#0A0E14</color>
 </resources>
