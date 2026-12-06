@@ -1,0 +1,32 @@
+# Signing & Keystore Secrets (NEVER commit)
+*.jks
+*.keystore
+*.p12
+*.pfx
+.env
+.env.*
+
+# Local machine & Gradle build artifacts
+local.properties
+build/
+**/build/
+.gradle/
+.cxx/
+.externalNativeBuild/
+captures/
+
+# IDE metadata
+.idea/
+*.iml
+*.ipr
+*.iws
+
+# OS artifacts
+.DS_Store
+Thumbs.db
+
+# Compiled Android outputs
+*.apk
+*.aab
+*.ap_
+*.dex

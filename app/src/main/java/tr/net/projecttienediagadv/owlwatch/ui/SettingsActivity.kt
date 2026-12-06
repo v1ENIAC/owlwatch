@@ -1,0 +1,351 @@
+package tr.net.projecttienediagadv.owlwatch.ui
+
+import android.net.Uri
+import android.os.Bundle
+import android.view.View
+import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.appcompat.app.AppCompatActivity
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import tr.net.projecttienediagadv.owlwatch.BuildConfig
+import tr.net.projecttienediagadv.owlwatch.OwlwatchApp
+import tr.net.projecttienediagadv.owlwatch.R
+import tr.net.projecttienediagadv.owlwatch.core.DeviceCapabilities.OemFamily
+import tr.net.projecttienediagadv.owlwatch.data.BluetoothQuality
+import tr.net.projecttienediagadv.owlwatch.data.EnhancementMode
+import tr.net.projecttienediagadv.owlwatch.data.OwlwatchPreferences
+import tr.net.projecttienediagadv.owlwatch.databinding.ActivitySettingsBinding
+import tr.net.projecttienediagadv.owlwatch.ota.OtaUpdateManager
+import tr.net.projecttienediagadv.owlwatch.ota.OtaUpdateManager.OtaVerificationResult
+import tr.net.projecttienediagadv.owlwatch.ota.OtaUpdateManager.UpdateCheckResult
+import tr.net.projecttienediagadv.owlwatch.power.OemBatteryHelper
+import tr.net.projecttienediagadv.owlwatch.security.DeviceRole
+import kotlin.math.roundToInt
+
+class SettingsActivity : AppCompatActivity() {
+
+    private lateinit var binding: ActivitySettingsBinding
+    private lateinit var preferences: OwlwatchPreferences
+    private lateinit var backgroundImageManager: BackgroundImageManager
+    private val otaUpdateManager = OtaUpdateManager()
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
+    private var detectedOem: OemFamily = OemFamily.OTHER
+
+    private val pickBackgroundLauncher = registerForActivityResult(
+        ActivityResultContracts.OpenDocument()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            handleSelectedBackground(uri)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        binding = ActivitySettingsBinding.inflate(layoutInflater)
+        setContentView(binding.root)
+
+        preferences = OwlwatchPreferences(this)
+        backgroundImageManager = BackgroundImageManager(this)
+        detectedOem = (application as? OwlwatchApp)
+            ?.deviceCapabilities
+            ?.detectOemFamily()
+            ?: OemFamily.OTHER
+
+        setupHeader()
+        setupRoleSelector()
+        setupBatterySection()
+        setupEnhancementSection()
+        setupBluetoothProfileSection()
+        setupBackgroundSection()
+        setupUpdateSection()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        refreshBatteryStatus()
+        refreshBackgroundStatus()
+    }
+
+    override fun onDestroy() {
+        super.onDestroy()
+        uiScope.cancel()
+    }
+
+    private fun setupHeader() {
+        binding.btnBack.setOnClickListener { finish() }
+    }
+
+    private fun setupRoleSelector() {
+        val currentRole = preferences.deviceRole
+        binding.toggleSettingsRoleGroup.check(
+            when (currentRole) {
+                DeviceRole.VIEWER_ONLY -> R.id.btnSettingsRoleViewer
+                DeviceRole.BROADCASTER_ONLY -> R.id.btnSettingsRoleBroadcaster
+                DeviceRole.BOTH -> R.id.btnSettingsRoleBoth
+            }
+        )
+        renderRoleImpact(currentRole)
+
+        binding.toggleSettingsRoleGroup.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            val newRole = when (checkedId) {
+                R.id.btnSettingsRoleBroadcaster -> DeviceRole.BROADCASTER_ONLY
+                R.id.btnSettingsRoleBoth -> DeviceRole.BOTH
+                else -> DeviceRole.VIEWER_ONLY
+            }
+            preferences.deviceRole = newRole
+            renderRoleImpact(newRole)
+        }
+    }
+
+    private fun renderRoleImpact(role: DeviceRole) {
+        val descRes = when (role) {
+            DeviceRole.VIEWER_ONLY -> R.string.settings_role_desc_viewer
+            DeviceRole.BROADCASTER_ONLY -> R.string.settings_role_desc_broadcaster
+            DeviceRole.BOTH -> R.string.settings_role_desc_both
+        }
+        binding.tvRoleDescription.setText(descRes)
+
+        val viewerActive = role != DeviceRole.BROADCASTER_ONLY
+        binding.radioEnhancementOff.isEnabled = viewerActive
+        binding.radioEnhancementGpuCas.isEnabled = viewerActive
+        binding.radioEnhancementAiSuperRes.isEnabled = viewerActive
+        binding.tvEnhancementInactiveNote.visibility = if (viewerActive) View.GONE else View.VISIBLE
+    }
+
+    private fun setupBatterySection() {
+        val hintRes = when (detectedOem) {
+            OemFamily.XIAOMI -> R.string.settings_oem_hint_xiaomi
+            OemFamily.SAMSUNG -> R.string.settings_oem_hint_samsung
+            OemFamily.INFINIX -> R.string.settings_oem_hint_infinix
+            OemFamily.OTHER -> R.string.settings_oem_hint_other
+        }
+        binding.tvOemBatteryHint.setText(hintRes)
+
+        binding.btnRemoveBatteryRestriction.setOnClickListener {
+            val intent = OemBatteryHelper.createIgnoreBatteryOptimizationsIntent(this)
+            OemBatteryHelper.launchSafely(this, intent)
+        }
+
+        if (detectedOem == OemFamily.OTHER) {
+            binding.btnOpenOemBatterySettings.visibility = View.GONE
+        } else {
+            binding.btnOpenOemBatterySettings.visibility = View.VISIBLE
+            binding.btnOpenOemBatterySettings.text =
+                getString(R.string.settings_btn_oem_battery, detectedOem.name)
+            binding.btnOpenOemBatterySettings.setOnClickListener {
+                val intent = OemBatteryHelper.createOemPowerSettingsIntent(this, detectedOem)
+                OemBatteryHelper.launchSafely(this, intent)
+            }
+        }
+
+        binding.switchScreenOffStreaming.isChecked = preferences.screenOffStreamingEnabled
+        binding.switchScreenOffStreaming.setOnCheckedChangeListener { _, isChecked ->
+            preferences.screenOffStreamingEnabled = isChecked
+        }
+
+        binding.switchAmoledOverlay.isChecked = preferences.amoledBlackOverlayEnabled
+        binding.switchAmoledOverlay.setOnCheckedChangeListener { _, isChecked ->
+            preferences.amoledBlackOverlayEnabled = isChecked
+        }
+
+        binding.switchThermalThrottle.isChecked = preferences.thermalThrottleEnabled
+        binding.switchThermalThrottle.setOnCheckedChangeListener { _, isChecked ->
+            preferences.thermalThrottleEnabled = isChecked
+        }
+
+        val initialIdle = preferences.idleSleepSeconds
+        val steppedInitial = ((initialIdle / 10) * 10).coerceIn(
+            OwlwatchPreferences.MIN_IDLE_SLEEP_SECONDS,
+            OwlwatchPreferences.MAX_IDLE_SLEEP_SECONDS
+        )
+        binding.sliderIdleSleep.value = steppedInitial.toFloat()
+        binding.tvIdleSleepValue.text = getString(R.string.settings_idle_sleep_value, initialIdle)
+
+        binding.sliderIdleSleep.addOnChangeListener { _, value, _ ->
+            val seconds = OwlwatchPreferences.clampIdleSleepSeconds(value.roundToInt())
+            preferences.idleSleepSeconds = seconds
+            binding.tvIdleSleepValue.text = getString(R.string.settings_idle_sleep_value, seconds)
+        }
+
+        refreshBatteryStatus()
+    }
+
+    private fun refreshBatteryStatus() {
+        val unrestricted = OemBatteryHelper.isIgnoringBatteryOptimizations(this)
+        binding.tvBatteryOptimizationStatus.setText(
+            if (unrestricted) {
+                R.string.settings_battery_status_unrestricted
+            } else {
+                R.string.settings_battery_status_restricted
+            }
+        )
+    }
+
+    private fun setupEnhancementSection() {
+        val checkedId = when (preferences.enhancementMode) {
+            EnhancementMode.OFF -> R.id.radioEnhancementOff
+            EnhancementMode.GPU_CAS -> R.id.radioEnhancementGpuCas
+            EnhancementMode.AI_SUPER_RES -> R.id.radioEnhancementAiSuperRes
+        }
+        binding.radioEnhancementGroup.check(checkedId)
+
+        binding.radioEnhancementGroup.setOnCheckedChangeListener { _, id ->
+            preferences.enhancementMode = when (id) {
+                R.id.radioEnhancementGpuCas -> EnhancementMode.GPU_CAS
+                R.id.radioEnhancementAiSuperRes -> EnhancementMode.AI_SUPER_RES
+                else -> EnhancementMode.OFF
+            }
+        }
+    }
+
+    private fun setupBluetoothProfileSection() {
+        binding.toggleBluetoothProfile.check(
+            when (preferences.bluetoothProfile) {
+                BluetoothQuality.SD_5FPS -> R.id.btnBtSd5Fps
+                BluetoothQuality.HD_3FPS -> R.id.btnBtHd3Fps
+            }
+        )
+        binding.toggleBluetoothProfile.addOnButtonCheckedListener { _, checkedId, isChecked ->
+            if (!isChecked) return@addOnButtonCheckedListener
+            preferences.bluetoothProfile = when (checkedId) {
+                R.id.btnBtHd3Fps -> BluetoothQuality.HD_3FPS
+                else -> BluetoothQuality.SD_5FPS
+            }
+        }
+    }
+
+    private fun setupBackgroundSection() {
+        binding.btnSelectBackground.setOnClickListener {
+            pickBackgroundLauncher.launch(arrayOf("image/*"))
+        }
+
+        binding.btnResetBackground.setOnClickListener {
+            backgroundImageManager.clearBackground(preferences.customBackgroundPath)
+            preferences.customBackgroundPath = null
+            refreshBackgroundStatus()
+            Toast.makeText(this, R.string.settings_bg_reset_done, Toast.LENGTH_SHORT).show()
+        }
+
+        refreshBackgroundStatus()
+    }
+
+    private fun handleSelectedBackground(uri: Uri) {
+        val display = (application as? OwlwatchApp)?.deviceCapabilities?.readDisplaySummary()
+        val targetW = display?.widthPx ?: resources.displayMetrics.widthPixels
+        val targetH = display?.heightPx ?: resources.displayMetrics.heightPixels
+
+        binding.btnSelectBackground.isEnabled = false
+        uiScope.launch {
+            try {
+                val savedPath = withContext(Dispatchers.IO) {
+                    backgroundImageManager.importFromUri(
+                        uri = uri,
+                        targetWidthPx = targetW,
+                        targetHeightPx = targetH
+                    )
+                }
+                if (savedPath != null) {
+                    preferences.customBackgroundPath = savedPath
+                    refreshBackgroundStatus()
+                    Toast.makeText(this@SettingsActivity, R.string.settings_bg_saved, Toast.LENGTH_SHORT).show()
+                } else {
+                    Toast.makeText(this@SettingsActivity, R.string.settings_bg_save_failed, Toast.LENGTH_SHORT).show()
+                }
+            } finally {
+                binding.btnSelectBackground.isEnabled = true
+            }
+        }
+    }
+
+    private fun refreshBackgroundStatus() {
+        val hasCustom = backgroundImageManager.hasCustomBackground(preferences.customBackgroundPath)
+        binding.tvBackgroundStatus.setText(
+            if (hasCustom) R.string.settings_bg_status_custom else R.string.settings_bg_status_default
+        )
+        binding.btnResetBackground.isEnabled = hasCustom
+    }
+
+    private fun setupUpdateSection() {
+        val currentVersion = BuildConfig.VERSION_NAME
+        binding.tvUpdateStatus.text = getString(R.string.settings_current_version, currentVersion)
+        binding.btnCheckUpdate.setOnClickListener {
+            runOtaUpdateCheck()
+        }
+    }
+
+    private fun runOtaUpdateCheck() {
+        val bearerToken = preferences.memberBearerToken
+        if (bearerToken.isNullOrBlank()) {
+            binding.tvUpdateStatus.text =
+                "Güncelleme için onaylı üye jetonu gerekli. https://projecttienediagadv.net.tr/uyeler/ üzerinden oturum açıp OwlWatch cihaz jetonu oluşturun."
+            return
+        }
+
+        binding.btnCheckUpdate.isEnabled = false
+        binding.tvUpdateStatus.text = "Güncellemeler kontrol ediliyor..."
+
+        uiScope.launch {
+            try {
+                val checkResult = withContext(Dispatchers.IO) {
+                    otaUpdateManager.checkForUpdate(
+                        bearerToken = bearerToken,
+                        currentVersionCode = BuildConfig.VERSION_CODE,
+                        previousEtag = preferences.otaManifestEtag
+                    )
+                }
+
+                when (checkResult) {
+                    is UpdateCheckResult.NotModified -> {
+                        binding.tvUpdateStatus.text =
+                            "Uygulama güncel (v${BuildConfig.VERSION_NAME})."
+                    }
+
+                    is UpdateCheckResult.UpToDate -> {
+                        preferences.otaManifestEtag = checkResult.etag
+                        binding.tvUpdateStatus.text =
+                            "Uygulama güncel (v${BuildConfig.VERSION_NAME})."
+                    }
+
+                    is UpdateCheckResult.UpdateAvailable -> {
+                        preferences.otaManifestEtag = checkResult.etag
+                        binding.tvUpdateStatus.text =
+                            "Yeni sürüm bulundu: v${checkResult.manifest.versionName}. İndiriliyor ve doğrulanıyor..."
+
+                        val verification = withContext(Dispatchers.IO) {
+                            otaUpdateManager.downloadAndVerifyApk(
+                                context = applicationContext,
+                                bearerToken = bearerToken,
+                                artifact = checkResult.selectedApk,
+                                expectedVersionCode = checkResult.manifest.versionCode
+                            )
+                        }
+
+                        when (verification) {
+                            is OtaVerificationResult.Verified -> {
+                                binding.tvUpdateStatus.text =
+                                    "v${checkResult.manifest.versionName} SHA-256 ve imza doğrulandı. Kurulum başlatılıyor..."
+                                otaUpdateManager.launchSystemInstaller(this@SettingsActivity, verification)
+                            }
+
+                            is OtaVerificationResult.Rejected -> {
+                                binding.tvUpdateStatus.text =
+                                    "Güncelleme güvenlik nedeniyle reddedildi (${verification.code}): ${verification.reason}"
+                            }
+                        }
+                    }
+                }
+            } catch (err: Exception) {
+                binding.tvUpdateStatus.text =
+                    "Güncelleme kontrolü başarısız: ${err.message ?: "Bilinmeyen hata"}"
+            } finally {
+                binding.btnCheckUpdate.isEnabled = true
+            }
+        }
+    }
+}

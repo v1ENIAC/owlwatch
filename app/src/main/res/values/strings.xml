@@ -1,0 +1,137 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Owlwatch</string>
+
+    <!-- Yayın / Bağlantı Modları -->
+    <string name="section_broadcast_modes">Yayın Modu</string>
+    <string name="mode_closed_network">Kapalı Ağ</string>
+    <string name="mode_closed_network_desc">Yerel Wi-Fi / LAN üzerinden doğrudan yayın</string>
+    <string name="mode_remote">Uzaktan Bağlantı</string>
+    <string name="mode_remote_desc">İnternet üzerinden uçtan uca erişim</string>
+    <string name="mode_bluetooth">Bluetooth</string>
+    <string name="mode_bluetooth_desc">Yakın mesafe düşük güçlü bağlantı</string>
+
+    <!-- Aksiyonlar -->
+    <string name="action_settings">Ayarlar</string>
+    <string name="action_back">Geri</string>
+    <string name="action_cancel">İptal</string>
+    <string name="action_start_broadcast">Yayın Başlat</string>
+    <string name="action_start_viewer">İzle</string>
+
+    <!-- Roller -->
+    <string name="label_active_role">Aktif Rol</string>
+    <string name="role_viewer_only">Sadece İzleme</string>
+    <string name="role_broadcaster_only">Sadece Yayın</string>
+    <string name="role_both">Her İkisi</string>
+    <string name="role_status_viewer_only">Sadece İzleme • Kamera ve yayın servisi pasif</string>
+    <string name="role_status_broadcaster_only">Sadece Yayın • İzleyici ve iyileştirme pasif</string>
+    <string name="role_status_both">Her İkisi • Yayın ve izleme modülleri aktif</string>
+    <string name="role_both_dialog_title">%1$s — Mod Seçimi</string>
+    <string name="role_both_dialog_message">Bu bağlantı modunda cihazı yayıncı olarak mı yoksa izleyici olarak mı açmak istiyorsunuz?</string>
+
+    <!-- Durum -->
+    <string name="label_selected_mode">Seçili Mod</string>
+    <string name="status_hardware_summary">Donanım: %1$s • %2$s</string>
+
+    <!-- İzleyici Ekranı -->
+    <string name="viewer_battery_unknown">%--</string>
+    <string name="viewer_thermal_warning">Isı Uyarısı</string>
+    <string name="viewer_thermal_critical">Kritik Isı</string>
+    <string name="viewer_status_waiting">Yayıncı bekleniyor…</string>
+    <string name="viewer_status_connected">Bağlı • %1$s</string>
+    <string name="viewer_audio_mic_active_muted">Mikrofon açık • Kulaklık geçici susturuldu</string>
+    <string name="viewer_audio_headphones_active">Ortam dinleme açık</string>
+    <string name="viewer_audio_muted">Ses kapalı</string>
+    <string name="viewer_control_headphones">Ortam Dinleme (Kulaklık)</string>
+    <string name="viewer_control_mic">Karşıya Ses Ver (Mikrofon)</string>
+    <string name="viewer_control_flash">Yayıncı Flaşını Aç/Kapa</string>
+    <string name="viewer_control_rotate">Görüntüyü 90° Döndür</string>
+    <string name="viewer_control_fullscreen">Tam Ekran</string>
+    <string name="viewer_control_disconnect">Bağlantıyı Kes</string>
+    <string name="viewer_rotation_toast">Döndürme: %1$d°</string>
+    <string name="viewer_flash_on">Yayıncı flaşı açıldı</string>
+    <string name="viewer_flash_off">Yayıncı flaşı kapatıldı</string>
+
+    <!-- Yayıncı Ekranı -->
+    <string name="broadcaster_title">Yayıncı</string>
+    <string name="broadcaster_mode_closed_fhd">Kapalı Ağ • FHD</string>
+    <string name="broadcaster_mode_remote_fhd">Uzaktan Bağlantı • FHD</string>
+    <string name="broadcaster_mode_bt_sd">Bluetooth • SD (0–5 FPS)</string>
+    <string name="broadcaster_mode_bt_hd">Bluetooth • HD (0–3 FPS)</string>
+    <string name="broadcaster_pin_label">Eşleşme PIN / Oda Kodu</string>
+    <string name="broadcaster_pin_refresh">Kodu Yenile</string>
+    <string name="broadcaster_viewers_label">Bağlı İzleyici</string>
+    <string name="broadcaster_viewers_count">%1$d izleyici</string>
+    <string name="broadcaster_telemetry_label">Canlı Pil ve Sıcaklık</string>
+    <string name="broadcaster_telemetry_format">%1$s • %2$s • %3$s</string>
+    <string name="broadcaster_temp_unknown">--°C</string>
+    <string name="broadcaster_thermal_normal">Normal</string>
+    <string name="broadcaster_thermal_moderate">Ilık</string>
+    <string name="broadcaster_thermal_severe">Yüksek Isı</string>
+    <string name="broadcaster_thermal_critical">Kritik Isı</string>
+    <string name="broadcaster_btn_start">Yayını Başlat</string>
+    <string name="broadcaster_btn_stop">Yayını Durdur</string>
+    <string name="broadcaster_status_idle">Yayın hazır • Başlatmak için dokunun</string>
+    <string name="broadcaster_status_live">Yayın aktif • %1$s</string>
+    <string name="broadcaster_btn_oled_curtain">Tam Siyah Tasarruf Perdesi (OLED)</string>
+    <string name="broadcaster_oled_curtain_hint">Tam siyah tasarruf perdesi aktif • Çıkmak için ekrana basılı tutun</string>
+    <string name="broadcaster_screen_off_note_title">Ekran Kapalı Yayın</string>
+    <string name="broadcaster_screen_off_note_body">Yayın başladıktan sonra ekranı kapatıp cihazı kilitleyebilirsiniz. Ön plan servisi yayını kesintisiz sürdürür; izleyici olmadığında kamera pil koruması için otomatik uykuya geçer.</string>
+
+    <!-- Ayarlar Ekranı -->
+    <string name="settings_title">Ayarlar</string>
+
+    <!-- Ayarlar: Cihaz Rolü -->
+    <string name="settings_section_role">Cihaz Rolü</string>
+    <string name="settings_role_desc_viewer">Yalnızca izleme modülü aktiftir. Kamera, mikrofon ve yayın servisi bellek ve pil tasarrufu için tamamen pasifleştirilir.</string>
+    <string name="settings_role_desc_broadcaster">Yalnızca yayın modülü aktiftir. İzleyici akışı, kod çözücü ve görüntü iyileştirme modülleri pasifleştirilir.</string>
+    <string name="settings_role_desc_both">Hem yayın hem de izleme modülleri aynı anda aktiftir.</string>
+
+    <!-- Ayarlar: Pil ve Termal Optimizasyonlar -->
+    <string name="settings_section_battery">Pil ve Termal Optimizasyonlar</string>
+    <string name="settings_battery_status_unrestricted">Pil optimizasyonu: Kısıtlamasız (Önerilen)</string>
+    <string name="settings_battery_status_restricted">Pil optimizasyonu: Kısıtlı (Arka plan kesilebilir)</string>
+    <string name="settings_btn_ignore_battery">Pil Kısıtlamasını Kaldır</string>
+    <string name="settings_btn_oem_battery">Üretici Pil Ayarları (%1$s)</string>
+    <string name="settings_oem_hint_xiaomi">Xiaomi / MIUI / HyperOS: Otomatik Başlatma iznini açın ve Pil Tasarrufu ayarını \"Kısıtlama yok\" yapın.</string>
+    <string name="settings_oem_hint_samsung">Samsung One UI: Cihaz Bakımı &gt; Pil altından Owlwatch için \"Kısıtlanmamış\" seçeneğini etkinleştirin.</string>
+    <string name="settings_oem_hint_infinix">Infinix XOS: Phone Master &gt; Otomatik Başlatma ve Pil Yönetimi altından Owlwatch iznini açın.</string>
+    <string name="settings_oem_hint_other">Arka plan kesintilerini önlemek için sistem pil optimizasyonundan muafiyet verin.</string>
+    <string name="settings_screen_off_streaming">Ekran Kapalı Yayın</string>
+    <string name="settings_screen_off_streaming_desc">Ekran kapandığında veya kilitlendiğinde yayını kesmeden sürdürür.</string>
+    <string name="settings_amoled_black_overlay">OLED Siyah Perde</string>
+    <string name="settings_amoled_black_overlay_desc">OLED/AMOLED ekranlarda güç tüketimini azaltmak için tam siyah katman uygular.</string>
+    <string name="settings_thermal_throttle">Termal Koruma</string>
+    <string name="settings_thermal_throttle_desc">Cihaz ısındığında çözünürlük ve kare hızını otomatik düşürür.</string>
+    <string name="settings_idle_sleep_label">Boşta Kamera Uyku Süresi</string>
+    <string name="settings_idle_sleep_value">%1$d sn</string>
+    <string name="settings_idle_sleep_desc">Aktif izleyici olmadığında kameranın uyku moduna geçme süresi (30–300 sn).</string>
+
+    <!-- Ayarlar: Görüntü İyileştirme -->
+    <string name="settings_section_enhancement">Görüntü İyileştirme (İzleyici)</string>
+    <string name="settings_enhancement_off">Kapalı</string>
+    <string name="settings_enhancement_gpu_cas">Hızlı GPU (CAS)</string>
+    <string name="settings_enhancement_ai_super_res">Yerel AI (Super-Resolution)</string>
+    <string name="settings_enhancement_inactive_note">Sadece Yayın rolünde izleyici görüntü iyileştirme modülü pasiftir.</string>
+
+    <!-- Ayarlar: Bluetooth Kalite Profili -->
+    <string name="settings_section_bluetooth">Bluetooth Kalite Profili</string>
+    <string name="settings_bt_sd_5fps">SD • 5 FPS</string>
+    <string name="settings_bt_hd_3fps">HD • 3 FPS</string>
+
+    <!-- Ayarlar: Arka Plan Resmi -->
+    <string name="settings_section_background">Arka Plan Resmi</string>
+    <string name="settings_bg_status_default">Varsayılan tam siyah (OLED dostu) arka plan etkin.</string>
+    <string name="settings_bg_status_custom">Özel arka plan görseli etkin (uygulama içi depolama).</string>
+    <string name="settings_btn_select_bg">Arka Plan Resmi Seç</string>
+    <string name="settings_btn_reset_bg">Varsayılana Sıfırla</string>
+    <string name="settings_bg_saved">Özel arka plan görseli kaydedildi.</string>
+    <string name="settings_bg_save_failed">Görsel işlenemedi. Lütfen geçerli bir resim dosyası seçin.</string>
+    <string name="settings_bg_reset_done">Varsayılan siyah arka plana dönüldü.</string>
+
+    <!-- Ayarlar: Uygulama Güncelleme -->
+    <string name="settings_section_update">Uygulama Güncelleme</string>
+    <string name="settings_current_version">Mevcut Sürüm: v%1$s</string>
+    <string name="settings_btn_check_update">Güncellemeleri Denetle</string>
+    <string name="settings_update_placeholder_status">OTA güncelleme arayüzü hazır (Faz 5 modülü bağlandığında uzaktan denetim etkinleşecektir). Sürüm: v%1$s.</string>
+</resources>

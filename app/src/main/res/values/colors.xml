@@ -1,0 +1,14 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- OLED dostu, minimum ekran gücü tüketen koyu palet -->
+    <color name="owl_black">#000000</color>
+    <color name="owl_surface">#101317</color>
+    <color name="owl_surface_elevated">#181D24</color>
+    <color name="owl_stroke">#262E38</color>
+
+    <color name="owl_accent">#2DD4BF</color>
+    <color name="owl_accent_muted">#134E4A</color>
+
+    <color name="owl_text_primary">#E5E7EB</color>
+    <color name="owl_text_secondary">#9CA3AF</color>
+</resources>
