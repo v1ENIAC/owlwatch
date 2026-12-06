@@ -91,8 +91,9 @@ class ThermalAndPowerManager(private val context: Context) {
 
             lastTemperatureCelsius = readStickyBatteryTemperatureCelsius()
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerManager != null) {
-                currentLevel = mapApiThermalStatus(powerManager.currentThermalStatus)
+            val pm = powerManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null) {
+                currentLevel = mapApiThermalStatus(pm.currentThermalStatus)
                 val executor = Executors.newSingleThreadExecutor()
                 thermalExecutor = executor
                 val statusListener = PowerManager.OnThermalStatusChangedListener { status ->
@@ -102,7 +103,7 @@ class ThermalAndPowerManager(private val context: Context) {
                 }
                 api29Listener = statusListener
                 runCatching {
-                    powerManager.addThermalStatusListener(executor, statusListener)
+                    pm.addThermalStatusListener(executor, statusListener)
                 }
             } else {
                 // API 28 (Android 9) fallback: pil sıcaklığı üzerinden termal seviye hesabı.
@@ -137,10 +138,11 @@ class ThermalAndPowerManager(private val context: Context) {
             if (!monitoring.getAndSet(false)) return
             activeListener = null
 
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && powerManager != null) {
+            val pm = powerManager
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q && pm != null) {
                 val listener = api29Listener as? PowerManager.OnThermalStatusChangedListener
                 if (listener != null) {
-                    runCatching { powerManager.removeThermalStatusListener(listener) }
+                    runCatching { pm.removeThermalStatusListener(listener) }
                 }
                 api29Listener = null
             }

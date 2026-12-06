@@ -29,10 +29,6 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 30
 
-    env:
-      KEYSTORE_PATH: ${{ runner.temp }}/owlwatch-release.p12
-      RELEASE_ASSETS_DIR: ${{ runner.temp }}/release-assets
-
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -105,6 +101,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          KEYSTORE_PATH="${RUNNER_TEMP}/owlwatch-release.p12"
           printf '%s' "$OWLWATCH_KEYSTORE_BASE64" | tr -d '\r\n ' | base64 --decode > "$KEYSTORE_PATH"
           chmod 600 "$KEYSTORE_PATH"
           if [[ ! -s "$KEYSTORE_PATH" ]]; then
@@ -175,6 +172,7 @@ jobs:
         shell: bash
         env:
           RELEASE_TAG: ${{ steps.release_meta.outputs.tag_name }}
+          RELEASE_ASSETS_DIR: ${{ runner.temp }}/release-assets
         run: |
           set -euo pipefail
           mkdir -p "$RELEASE_ASSETS_DIR"
@@ -261,6 +259,7 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
+          KEYSTORE_PATH="${RUNNER_TEMP}/owlwatch-release.p12"
           if [[ -f "$KEYSTORE_PATH" ]]; then
             shred -u -z -n 3 "$KEYSTORE_PATH" 2>/dev/null || rm -f "$KEYSTORE_PATH"
           fi
