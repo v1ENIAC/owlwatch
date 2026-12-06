@@ -495,8 +495,16 @@ class BroadcasterActivity : AppCompatActivity() {
                             override fun onError(message: String, fatal: Boolean) {
                                 runOnUiThread {
                                     binding.tvActiveStreamStats.text = message
-                                    if (fatal && isBroadcasting) {
-                                        stopBroadcasting()
+                                    if (fatal) {
+                                        binding.tvCloudPairStatus.text = message
+                                        Toast.makeText(
+                                            this@BroadcasterActivity,
+                                            message,
+                                            Toast.LENGTH_LONG
+                                        ).show()
+                                        if (isBroadcasting) {
+                                            stopBroadcasting()
+                                        }
                                     }
                                 }
                             }

@@ -25,6 +25,7 @@ import tr.net.projecttienediagadv.owlwatch.ota.OtaUpdateManager.OtaVerificationR
 import tr.net.projecttienediagadv.owlwatch.ota.OtaUpdateManager.UpdateCheckResult
 import tr.net.projecttienediagadv.owlwatch.power.OemBatteryHelper
 import tr.net.projecttienediagadv.owlwatch.security.DeviceRole
+import tr.net.projecttienediagadv.owlwatch.security.SecureTokenStore
 import kotlin.math.roundToInt
 
 class SettingsActivity : AppCompatActivity() {
@@ -280,7 +281,8 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun runOtaUpdateCheck() {
-        val bearerToken = preferences.memberBearerToken
+        val bearerToken = preferences.memberBearerToken?.takeIf { it.isNotBlank() }
+            ?: SecureTokenStore(this).load()?.token
         if (bearerToken.isNullOrBlank()) {
             binding.tvUpdateStatus.text =
                 "Güncelleme için onaylı üye jetonu gerekli. https://projecttienediagadv.net.tr/uyeler/ üzerinden oturum açıp OwlWatch cihaz jetonu oluşturun."

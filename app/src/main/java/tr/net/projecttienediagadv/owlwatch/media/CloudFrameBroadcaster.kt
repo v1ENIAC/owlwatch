@@ -3,14 +3,18 @@ package tr.net.projecttienediagadv.owlwatch.media
 import android.annotation.SuppressLint
 import android.content.Context
 import android.graphics.ImageFormat
+import android.graphics.Rect
+import android.graphics.YuvImage
 import android.hardware.camera2.CameraCaptureSession
 import android.hardware.camera2.CameraCharacteristics
 import android.hardware.camera2.CameraDevice
 import android.hardware.camera2.CameraManager
 import android.hardware.camera2.CaptureRequest
+import android.media.Image
 import android.media.ImageReader
 import android.os.Handler
 import android.os.HandlerThread
+import android.os.SystemClock
 import android.util.Size
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -23,19 +27,23 @@ import kotlinx.coroutines.launch
 import tr.net.projecttienediagadv.owlwatch.net.CloudPairAndStreamClient
 import tr.net.projecttienediagadv.owlwatch.net.CloudPairAndStreamClient.RemoteCommand
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetryMonitor
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 /**
- * Ekran kapalı `ForegroundService` uyumlu, önizlemesiz `Camera2` + `ImageReader(JPEG)` tabanlı
+ * Ekran kapalı `ForegroundService` uyumlu, önizlemesiz `Camera2` + `ImageReader(YUV_420_888)` tabanlı
  * CGNAT uyumlu canlı bulut yayıncısı.
  *
- * - Varsayılan 720p (`hd`), uzaktan `quality` komutuyla `sd` (480p) / `hd` (720p) / `fhd` (1080p) geçişi.
+ * - Tüm Android 9–15 Camera2 HAL'lerinde (Samsung/Xiaomi/MediaTek) %100 desteklenen
+ *   `ImageFormat.YUV_420_888` yüzeyini tekrarlayan önizleme hedefi olarak kullanır.
+ * - Stride-uyumlu NV21 dönüşümü + `YuvImage.compressToJpeg` ile arka planda (`Dispatchers.IO`)
+ *   512 KB tavanını aşmayacak şekilde JPEG sıkıştırır.
  * - `useFrontCamera` ile ön (`LENS_FACING_FRONT`) veya arka (`LENS_FACING_BACK`) kamera desteği;
  *   flaş donanımı olmayan ön kamerada `setTorchEnabled` güvenli no-op kalır.
- * - Kuyruk birikmesini önlemek için yalnızca en son yakalanan JPEG kareyi tutar (`AtomicReference`).
- * - Ağ RTT'sine göre adaptif 2–6 FPS pacing uygular.
+ * - Kuyruk birikmesini önlemek için yalnızca en son yakalanan kareyi tutar (`AtomicReference`).
  */
 class CloudFrameBroadcaster(
     private val context: Context,
@@ -50,10 +58,12 @@ class CloudFrameBroadcaster(
         fun onError(message: String, fatal: Boolean)
     }
 
-    private data class QualitySpec(val preset: String, val width: Int, val height: Int, val jpegQuality: Byte)
+    private data class QualitySpec(val preset: String, val width: Int, val height: Int, val jpegQuality: Int)
+    private data class RawYuvFrame(val nv21: ByteArray, val width: Int, val height: Int)
 
     private val running = AtomicBoolean(false)
-    private val latestJpeg = AtomicReference<ByteArray?>(null)
+    private val latestYuvFrame = AtomicReference<RawYuvFrame?>(null)
+    private val lastCapturedAtMs = AtomicLong(0L)
     private val lock = Any()
 
     @Volatile
@@ -93,7 +103,8 @@ class CloudFrameBroadcaster(
         activeUseFrontCamera = useFrontCamera
         flashEnabled = false
         hasFlashUnit = false
-        latestJpeg.set(null)
+        latestYuvFrame.set(null)
+        lastCapturedAtMs.set(0L)
 
         val thread = HandlerThread("OwlwatchCloudCamera").apply { start() }
         val handler = Handler(thread.looper)
@@ -120,7 +131,7 @@ class CloudFrameBroadcaster(
 
     fun stop() {
         if (!running.getAndSet(false)) return
-        latestJpeg.set(null)
+        latestYuvFrame.set(null)
         flashEnabled = false
         hasFlashUnit = false
 
@@ -219,7 +230,7 @@ class CloudFrameBroadcaster(
         handler: Handler
     ) {
         val spec = activeSpec
-        val chosenSize = chooseBestJpegSize(manager, cameraId, spec.width, spec.height)
+        val chosenSize = chooseBestYuvSize(manager, cameraId, spec.width, spec.height)
 
         synchronized(lock) {
             runCatching { captureSession?.close() }
@@ -229,18 +240,21 @@ class CloudFrameBroadcaster(
             val reader = ImageReader.newInstance(
                 chosenSize.width,
                 chosenSize.height,
-                ImageFormat.JPEG,
+                ImageFormat.YUV_420_888,
                 2
             )
             reader.setOnImageAvailableListener({ r ->
                 val image = runCatching { r.acquireLatestImage() }.getOrNull() ?: return@setOnImageAvailableListener
                 try {
-                    val plane = image.planes.firstOrNull() ?: return@setOnImageAvailableListener
-                    val buffer = plane.buffer
-                    val bytes = ByteArray(buffer.remaining())
-                    buffer.get(bytes)
-                    if (bytes.size <= CloudPairAndStreamClient.MAX_FRAME_BYTES) {
-                        latestJpeg.set(bytes)
+                    val nowMs = SystemClock.elapsedRealtime()
+                    val prevMs = lastCapturedAtMs.get()
+                    // Önceki kare tüketildiyse ve asgari yakalama aralığı geçtiyse NV21 kopyala.
+                    if (latestYuvFrame.get() == null && (nowMs - prevMs) >= MIN_CAPTURE_INTERVAL_MS) {
+                        val nv21 = yuv420888ToNv21(image)
+                        if (nv21 != null) {
+                            lastCapturedAtMs.set(nowMs)
+                            latestYuvFrame.set(RawYuvFrame(nv21, image.width, image.height))
+                        }
                     }
                 } finally {
                     image.close()
@@ -292,7 +306,6 @@ class CloudFrameBroadcaster(
                         if (flashEnabled) CaptureRequest.FLASH_MODE_TORCH else CaptureRequest.FLASH_MODE_OFF
                     )
                 }
-                set(CaptureRequest.JPEG_QUALITY, activeSpec.jpegQuality)
             }
             session.setRepeatingRequest(builder.build(), null, handler)
         }
@@ -332,8 +345,14 @@ class CloudFrameBroadcaster(
             var consecutiveErrors = 0
 
             while (isActive && running.get()) {
-                val frame = latestJpeg.getAndSet(null)
-                if (frame == null) {
+                val rawFrame = latestYuvFrame.getAndSet(null)
+                if (rawFrame == null) {
+                    delay(40L)
+                    continue
+                }
+
+                val jpegBytes = compressNv21ToJpeg(rawFrame, activeSpec.jpegQuality)
+                if (jpegBytes == null) {
                     delay(40L)
                     continue
                 }
@@ -342,7 +361,7 @@ class CloudFrameBroadcaster(
                 try {
                     val result = client.pushFrame(
                         token = activeToken,
-                        jpegBytes = frame,
+                        jpegBytes = jpegBytes,
                         battery = telemetry?.levelPercent ?: -1,
                         isCharging = telemetry?.isCharging ?: false,
                         tempC = telemetry?.temperatureCelsius,
@@ -392,6 +411,26 @@ class CloudFrameBroadcaster(
         }
     }
 
+    private fun compressNv21ToJpeg(frame: RawYuvFrame, initialQuality: Int): ByteArray? {
+        return runCatching {
+            val yuvImage = YuvImage(frame.nv21, ImageFormat.NV21, frame.width, frame.height, null)
+            val rect = Rect(0, 0, frame.width, frame.height)
+            var quality = initialQuality.coerceIn(40, 90)
+            val baos = ByteArrayOutputStream(64 * 1024)
+
+            while (quality >= 36) {
+                baos.reset()
+                yuvImage.compressToJpeg(rect, quality, baos)
+                val bytes = baos.toByteArray()
+                if (bytes.size <= CloudPairAndStreamClient.MAX_FRAME_BYTES) {
+                    return@runCatching bytes
+                }
+                quality -= 16
+            }
+            null
+        }.getOrNull()
+    }
+
     private fun selectCameraId(manager: CameraManager, useFrontCamera: Boolean): String? {
         val ids = runCatching { manager.cameraIdList }.getOrNull() ?: return null
         val desiredFacing = if (useFrontCamera) {
@@ -408,7 +447,7 @@ class CloudFrameBroadcaster(
         return ids.firstOrNull()
     }
 
-    private fun chooseBestJpegSize(
+    private fun chooseBestYuvSize(
         manager: CameraManager,
         cameraId: String,
         targetW: Int,
@@ -416,7 +455,7 @@ class CloudFrameBroadcaster(
     ): Size {
         val chars = runCatching { manager.getCameraCharacteristics(cameraId) }.getOrNull()
         val map = chars?.get(CameraCharacteristics.SCALER_STREAM_CONFIGURATION_MAP)
-        val sizes = map?.getOutputSizes(ImageFormat.JPEG)?.toList().orEmpty()
+        val sizes = map?.getOutputSizes(ImageFormat.YUV_420_888)?.toList().orEmpty()
         if (sizes.isEmpty()) return Size(targetW, targetH)
         return sizes.minByOrNull { s ->
             abs(s.width - targetW) + abs(s.height - targetH)
@@ -424,14 +463,87 @@ class CloudFrameBroadcaster(
     }
 
     companion object {
+        private const val MIN_CAPTURE_INTERVAL_MS = 140L
         private val SPEC_SD = QualitySpec("sd", 640, 480, 72)
-        private val SPEC_HD = QualitySpec("hd", 1280, 720, 78)
-        private val SPEC_FHD = QualitySpec("fhd", 1920, 1080, 80)
+        private val SPEC_HD = QualitySpec("hd", 1280, 720, 76)
+        private val SPEC_FHD = QualitySpec("fhd", 1920, 1080, 78)
 
         private fun resolveQualitySpec(preset: String): QualitySpec = when (preset.lowercase().trim()) {
             "sd" -> SPEC_SD
             "fhd" -> SPEC_FHD
             else -> SPEC_HD
+        }
+
+        /**
+         * `ImageFormat.YUV_420_888` karesini tüm Android HAL rowStride/pixelStride düzenleriyle
+         * uyumlu biçimde sıkı sınır kontrollü NV21 (`YYYY...VUVU...`) dizisine dönüştürür.
+         */
+        internal fun yuv420888ToNv21(image: Image): ByteArray? {
+            if (image.format != ImageFormat.YUV_420_888) return null
+            val planes = image.planes
+            if (planes.size < 3) return null
+
+            val width = image.width
+            val height = image.height
+            if (width <= 0 || height <= 0) return null
+
+            val ySize = width * height
+            val uvSize = (width / 2) * (height / 2) * 2
+            val nv21 = ByteArray(ySize + uvSize)
+
+            // 1. Y düzlemi
+            val yPlane = planes[0]
+            val yBuf = yPlane.buffer
+            val yRowStride = yPlane.rowStride
+            val yPixelStride = yPlane.pixelStride
+            val yLimit = yBuf.limit()
+
+            var outPos = 0
+            if (yPixelStride == 1 && yRowStride == width && yLimit >= ySize) {
+                yBuf.position(0)
+                yBuf.get(nv21, 0, ySize)
+                outPos = ySize
+            } else {
+                for (row in 0 until height) {
+                    val rowStart = row * yRowStride
+                    if (yPixelStride == 1 && rowStart + width <= yLimit) {
+                        yBuf.position(rowStart)
+                        yBuf.get(nv21, outPos, width)
+                        outPos += width
+                    } else {
+                        for (col in 0 until width) {
+                            val idx = rowStart + col * yPixelStride
+                            nv21[outPos++] = if (idx in 0 until yLimit) yBuf.get(idx) else 0
+                        }
+                    }
+                }
+            }
+
+            // 2. V ve U düzlemleri (NV21 sırası: V sonra U)
+            val uPlane = planes[1]
+            val vPlane = planes[2]
+            val uBuf = uPlane.buffer
+            val vBuf = vPlane.buffer
+            val uRowStride = uPlane.rowStride
+            val vRowStride = vPlane.rowStride
+            val uPixelStride = uPlane.pixelStride
+            val vPixelStride = vPlane.pixelStride
+            val uLimit = uBuf.limit()
+            val vLimit = vBuf.limit()
+
+            val chromaHeight = height / 2
+            val chromaWidth = width / 2
+            for (row in 0 until chromaHeight) {
+                val uRowStart = row * uRowStride
+                val vRowStart = row * vRowStride
+                for (col in 0 until chromaWidth) {
+                    val vIdx = vRowStart + col * vPixelStride
+                    val uIdx = uRowStart + col * uPixelStride
+                    nv21[outPos++] = if (vIdx in 0 until vLimit) vBuf.get(vIdx) else 128.toByte()
+                    nv21[outPos++] = if (uIdx in 0 until uLimit) uBuf.get(uIdx) else 128.toByte()
+                }
+            }
+            return nv21
         }
     }
 }
