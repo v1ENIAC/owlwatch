@@ -197,14 +197,27 @@ class BroadcasterForegroundService : Service() {
     private fun ensureForegroundRunning() {
         if (foregroundStarted.getAndSet(true)) return
 
-        val notification = buildNotification(isSleeping = cameraSleeping.get())
         val serviceType = resolveForegroundServiceTypes()
-        ServiceCompat.startForeground(
-            this,
-            NOTIFICATION_ID,
-            notification,
-            serviceType
-        )
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && serviceType == 0) {
+            foregroundStarted.set(false)
+            return
+        }
+
+        val notification = buildNotification(isSleeping = cameraSleeping.get())
+        val started = runCatching {
+            ServiceCompat.startForeground(
+                this,
+                NOTIFICATION_ID,
+                notification,
+                serviceType
+            )
+            true
+        }.getOrElse {
+            foregroundStarted.set(false)
+            stopSelf()
+            false
+        }
+        if (!started) return
 
         thermalAndPowerManager.acquirePartialWakeLock()
         thermalAndPowerManager.startMonitoring { level, action, _ ->
@@ -243,18 +256,21 @@ class BroadcasterForegroundService : Service() {
         }
 
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            var mask = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            var mask = 0
             if (hasPermission(Manifest.permission.CAMERA)) {
                 mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
             }
             if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
                 mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
+            if (hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
+                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+            }
             return mask
         }
 
-        // API 29–33: manifestte tanımlı foregroundServiceType değerlerini güvenli biçimde kullan.
-        var mask = ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        // API 29–33: yalnızca çalışma zamanında onaylı izinlerin karşılığı olan FGS tiplerini ekle.
+        var mask = 0
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
             if (hasPermission(Manifest.permission.CAMERA)) {
                 mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
@@ -262,6 +278,9 @@ class BroadcasterForegroundService : Service() {
             if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
                 mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
             }
+        }
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
+            mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
         }
         return mask
     }

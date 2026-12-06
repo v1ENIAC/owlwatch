@@ -16,11 +16,11 @@ val resolvedVersionCode = System.getenv("OWLWATCH_VERSION_CODE")
     ?.trim()
     ?.toIntOrNull()
     ?.takeIf { it > 0 }
-    ?: 6
+    ?: 7
 val resolvedVersionName = System.getenv("OWLWATCH_VERSION_NAME")
     ?.trim()
     ?.takeIf { it.isNotBlank() }
-    ?: "0.6.0"
+    ?: "0.7.0"
 
 android {
     namespace = "tr.net.projecttienediagadv.owlwatch"

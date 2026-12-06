@@ -463,7 +463,7 @@ class BroadcasterActivity : AppCompatActivity() {
             context = this,
             idleTimeoutMs = idleTimeoutMs
         )
-        ContextCompat.startForegroundService(this, startIntent)
+        runCatching { ContextCompat.startForegroundService(this, startIntent) }
 
         when (selectedMode) {
             MainActivity.BroadcastMode.CLOSED_NETWORK -> {
@@ -519,8 +519,24 @@ class BroadcasterActivity : AppCompatActivity() {
                             override fun onError(message: String, fatal: Boolean) {
                                 runOnUiThread {
                                     binding.tvActiveStreamStats.text = message
-                                    if (fatal && isBroadcasting) {
-                                        stopBroadcasting()
+                                    if (fatal) {
+                                        val isAuthError = message.contains("401") ||
+                                            message.contains("403") ||
+                                            message.contains("jeton", ignoreCase = true) ||
+                                            message.contains("yetkilendirme", ignoreCase = true)
+                                        if (isBroadcasting) {
+                                            stopBroadcasting()
+                                        }
+                                        if (isAuthError) {
+                                            secureTokenStore.clear()
+                                            renderCloudPairingState()
+                                        }
+                                        binding.tvCloudPairStatus.text = message
+                                        Toast.makeText(
+                                            this@BroadcasterActivity,
+                                            message,
+                                            Toast.LENGTH_LONG
+                                        ).show()
                                     }
                                 }
                             }
