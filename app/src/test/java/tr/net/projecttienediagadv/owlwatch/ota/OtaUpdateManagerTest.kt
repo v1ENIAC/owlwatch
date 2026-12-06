@@ -22,13 +22,33 @@ class OtaUpdateManagerTest {
     private val sampleArm64Sha = "a".repeat(64)
     private val sampleUniversalSha = "b".repeat(64)
 
+    private val validGithubReleaseJson = """
+        {
+          "tag_name": "v0.6.0",
+          "assets": [
+            {
+              "name": "release-manifest.json",
+              "browser_download_url": "https://github.com/v1ENIAC/owlwatch/releases/download/v0.6.0/release-manifest.json"
+            },
+            {
+              "name": "app-arm64-v8a-release.apk",
+              "browser_download_url": "https://github.com/v1ENIAC/owlwatch/releases/download/v0.6.0/app-arm64-v8a-release.apk"
+            },
+            {
+              "name": "app-universal-release.apk",
+              "browser_download_url": "https://objects.githubusercontent.com/owlwatch/app-universal-release.apk"
+            }
+          ]
+        }
+    """.trimIndent()
+
     private val validManifestJson = """
         {
           "appId": "tr.net.projecttienediagadv.owlwatch",
-          "versionCode": 4,
-          "versionName": "1.2.0",
+          "versionCode": 6,
+          "versionName": "0.6.0",
           "minSdk": 28,
-          "releasedAt": "2026-12-06T12:00:00Z",
+          "releasedAt": "2026-12-06T22:30:00Z",
           "apks": [
             {
               "abi": "arm64-v8a",
@@ -47,12 +67,49 @@ class OtaUpdateManagerTest {
     """.trimIndent()
 
     @Test
+    fun `parseGithubLatestRelease extracts manifest and APK download URLs`() {
+        val assets = OtaUpdateManager.parseGithubLatestRelease(validGithubReleaseJson)
+
+        assertEquals("v0.6.0", assets.tagName)
+        assertEquals(
+            "https://github.com/v1ENIAC/owlwatch/releases/download/v0.6.0/release-manifest.json",
+            assets.manifestDownloadUrl
+        )
+        assertEquals(2, assets.apkDownloadUrls.size)
+        assertEquals(
+            "https://github.com/v1ENIAC/owlwatch/releases/download/v0.6.0/app-arm64-v8a-release.apk",
+            assets.apkDownloadUrls["app-arm64-v8a-release.apk"]
+        )
+    }
+
+    @Test
+    fun `parseGithubLatestRelease rejects missing manifest or disallowed asset hosts`() {
+        try {
+            OtaUpdateManager.parseGithubLatestRelease("""{"tag_name":"v0.6.0","assets":[]}""")
+            fail("Eksik release-manifest.json reddedilmeliydi")
+        } catch (_: IllegalArgumentException) {
+            // Beklenen
+        }
+
+        val evilRelease = validGithubReleaseJson.replace(
+            "https://github.com/v1ENIAC/owlwatch/releases/download/v0.6.0/release-manifest.json",
+            "https://evil.example.com/release-manifest.json"
+        )
+        try {
+            OtaUpdateManager.parseGithubLatestRelease(evilRelease)
+            fail("İzinli olmayan host reddedilmeliydi")
+        } catch (_: SecurityException) {
+            // Beklenen
+        }
+    }
+
+    @Test
     fun `parseManifest parses valid release manifest and selects matching ABI or null when incompatible`() {
         val manifest = OtaUpdateManager.parseManifest(validManifestJson)
 
         assertEquals("tr.net.projecttienediagadv.owlwatch", manifest.appId)
-        assertEquals(4, manifest.versionCode)
-        assertEquals("1.2.0", manifest.versionName)
+        assertEquals(6, manifest.versionCode)
+        assertEquals("0.6.0", manifest.versionName)
         assertEquals(28, manifest.minSdk)
         assertEquals(2, manifest.apks.size)
 
@@ -101,9 +158,9 @@ class OtaUpdateManagerTest {
     fun `isUpdateAvailable compares versionCode and enforces minSdk`() {
         val manifest = OtaUpdateManager.parseManifest(validManifestJson)
 
-        assertTrue(OtaUpdateManager.isUpdateAvailable(currentVersionCode = 3, manifest = manifest, deviceSdkInt = 34))
-        assertFalse(OtaUpdateManager.isUpdateAvailable(currentVersionCode = 4, manifest = manifest, deviceSdkInt = 34))
-        assertFalse(OtaUpdateManager.isUpdateAvailable(currentVersionCode = 5, manifest = manifest, deviceSdkInt = 34))
+        assertTrue(OtaUpdateManager.isUpdateAvailable(currentVersionCode = 5, manifest = manifest, deviceSdkInt = 34))
+        assertFalse(OtaUpdateManager.isUpdateAvailable(currentVersionCode = 6, manifest = manifest, deviceSdkInt = 34))
+        assertFalse(OtaUpdateManager.isUpdateAvailable(currentVersionCode = 7, manifest = manifest, deviceSdkInt = 34))
         assertFalse(OtaUpdateManager.isUpdateAvailable(currentVersionCode = 1, manifest = manifest, deviceSdkInt = 27))
     }
 
@@ -111,7 +168,7 @@ class OtaUpdateManagerTest {
     fun `streamAndVerifySha256 accepts matching digest and deletes file on mismatch`() {
         val cacheDir = tempFolder.newFolder("cache")
         val targetFile = OtaUpdateManager.resolveSafeOtaFile(cacheDir)
-        val payload = "simulated-signed-apk-binary-payload-v1.2.0".toByteArray(Charsets.UTF_8)
+        val payload = "simulated-signed-apk-binary-payload-v0.6.0".toByteArray(Charsets.UTF_8)
         val expectedHash = OtaUpdateManager.sha256Hex(payload)
 
         val okResult = OtaUpdateManager.streamAndVerifySha256(
@@ -161,9 +218,9 @@ class OtaUpdateManagerTest {
             apkFile = apkFile,
             archivePackageName = "tr.net.projecttienediagadv.owlwatch",
             expectedPackageName = "tr.net.projecttienediagadv.owlwatch",
-            archiveVersionCode = 4L,
-            installedVersionCode = 3L,
-            expectedVersionCode = 4L,
+            archiveVersionCode = 6L,
+            installedVersionCode = 5L,
+            expectedVersionCode = 6L,
             archiveSigningFingerprints = setOf(attackerFingerprint),
             installedSigningFingerprints = setOf(trustedFingerprint)
         )
@@ -174,17 +231,17 @@ class OtaUpdateManagerTest {
     }
 
     @Test
-    fun `requireHttpsUrl and constructor enforce HTTPS and host allowlist`() {
-        val prod = OtaUpdateManager.requireHttpsUrl("https://projecttienediagadv.net.tr/api/owlwatch/version")
-        assertEquals("https", prod.scheme)
-        val staging = OtaUpdateManager.requireHttpsUrl("https://oracle-staging.projecttienediagadv.net.tr/api/owlwatch/version")
-        assertEquals("oracle-staging.projecttienediagadv.net.tr", staging.host)
+    fun `requireHttpsUrl and constructor enforce HTTPS and GitHub host allowlist`() {
+        val api = OtaUpdateManager.requireHttpsUrl("https://api.github.com/repos/v1ENIAC/owlwatch/releases/latest")
+        assertEquals("api.github.com", api.host)
+        val cdn = OtaUpdateManager.requireHttpsUrl("https://release-assets.githubusercontent.com/owlwatch.apk")
+        assertEquals("release-assets.githubusercontent.com", cdn.host)
 
         val blockedUrls = listOf(
-            "http://projecttienediagadv.net.tr/api/owlwatch/version",
-            "https://evil.example.com/api/owlwatch/version",
+            "http://api.github.com/repos/v1ENIAC/owlwatch/releases/latest",
+            "https://evil.example.com/releases/latest",
             "file:///data/local/tmp/evil.apk",
-            "ftp://projecttienediagadv.net.tr/owlwatch.apk",
+            "ftp://github.com/owlwatch.apk",
             "",
             "   "
         )
@@ -198,7 +255,7 @@ class OtaUpdateManagerTest {
         }
 
         try {
-            OtaUpdateManager(versionUrl = "http://projecttienediagadv.net.tr/api/owlwatch/version")
+            OtaUpdateManager(releasesLatestUrl = "http://api.github.com/repos/v1ENIAC/owlwatch/releases/latest")
             fail("OtaUpdateManager kurucusu HTTP URL'yi reddetmeliydi")
         } catch (_: SecurityException) {
             // Beklenen

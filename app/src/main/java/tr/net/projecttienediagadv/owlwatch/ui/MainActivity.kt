@@ -7,14 +7,26 @@ import android.graphics.PorterDuffColorFilter
 import android.graphics.drawable.BitmapDrawable
 import android.os.Bundle
 import android.view.View
+import android.widget.Toast
+import androidx.appcompat.app.AlertDialog
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import tr.net.projecttienediagadv.owlwatch.BuildConfig
 import tr.net.projecttienediagadv.owlwatch.R
 import tr.net.projecttienediagadv.owlwatch.data.OwlwatchPreferences
 import tr.net.projecttienediagadv.owlwatch.databinding.ActivityMainBinding
+import tr.net.projecttienediagadv.owlwatch.ota.OtaUpdateManager
+import tr.net.projecttienediagadv.owlwatch.ota.OtaUpdateManager.OtaVerificationResult
+import tr.net.projecttienediagadv.owlwatch.ota.OtaUpdateManager.UpdateCheckResult
 import tr.net.projecttienediagadv.owlwatch.security.DeviceRole
+import java.util.concurrent.atomic.AtomicBoolean
 
 class MainActivity : AppCompatActivity() {
 
@@ -27,6 +39,8 @@ class MainActivity : AppCompatActivity() {
     private lateinit var binding: ActivityMainBinding
     private lateinit var preferences: OwlwatchPreferences
     private lateinit var backgroundImageManager: BackgroundImageManager
+    private val otaUpdateManager = OtaUpdateManager()
+    private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var activeRole: DeviceRole = OwlwatchPreferences.DEFAULT_DEVICE_ROLE
 
@@ -50,12 +64,18 @@ class MainActivity : AppCompatActivity() {
 
         setupActionCards()
         setupSettingsButton()
+        checkForOtaUpdateSilently()
     }
 
     override fun onResume() {
         super.onResume()
         applySavedRole()
         applyCustomBackground()
+    }
+
+    override fun onDestroy() {
+        uiScope.cancel()
+        super.onDestroy()
     }
 
     private fun setupActionCards() {
@@ -115,5 +135,87 @@ class MainActivity : AppCompatActivity() {
         binding.btnSettings.setOnClickListener {
             startActivity(Intent(this, SettingsActivity::class.java))
         }
+    }
+
+    private fun checkForOtaUpdateSilently() {
+        if (!otaCheckedThisSession.compareAndSet(false, true)) return
+
+        uiScope.launch {
+            val checkResult = runCatching {
+                withContext(Dispatchers.IO) {
+                    otaUpdateManager.checkForUpdate(
+                        currentVersionCode = BuildConfig.VERSION_CODE,
+                        previousEtag = preferences.otaManifestEtag
+                    )
+                }
+            }.getOrNull() ?: return@launch
+
+            if (checkResult is UpdateCheckResult.UpToDate) {
+                preferences.otaManifestEtag = checkResult.etag
+                return@launch
+            }
+            if (checkResult !is UpdateCheckResult.UpdateAvailable) return@launch
+
+            preferences.otaManifestEtag = checkResult.etag
+            if (isFinishing || isDestroyed) return@launch
+
+            AlertDialog.Builder(this@MainActivity)
+                .setTitle("Yeni Sürüm Var (v${checkResult.manifest.versionName})")
+                .setMessage(
+                    "Owlwatch v${checkResult.manifest.versionName} hazır (mevcut: v${BuildConfig.VERSION_NAME}). " +
+                        "SHA-256 ve imza doğrulamasıyla doğrudan GitHub'dan indirip kurmak ister misiniz?"
+                )
+                .setPositiveButton("İndir ve Kur") { _, _ ->
+                    downloadAndInstallOta(checkResult)
+                }
+                .setNegativeButton("Sonra", null)
+                .show()
+        }
+    }
+
+    private fun downloadAndInstallOta(available: UpdateCheckResult.UpdateAvailable) {
+        Toast.makeText(
+            this,
+            "v${available.manifest.versionName} indiriliyor ve doğrulanıyor...",
+            Toast.LENGTH_SHORT
+        ).show()
+
+        uiScope.launch {
+            val verification = runCatching {
+                withContext(Dispatchers.IO) {
+                    otaUpdateManager.downloadAndVerifyApk(
+                        context = applicationContext,
+                        downloadUrl = available.downloadUrl,
+                        artifact = available.selectedApk,
+                        expectedVersionCode = available.manifest.versionCode
+                    )
+                }
+            }.getOrElse { err ->
+                Toast.makeText(
+                    this@MainActivity,
+                    "Güncelleme indirilemedi: ${err.message ?: "Bilinmeyen hata"}",
+                    Toast.LENGTH_LONG
+                ).show()
+                return@launch
+            }
+
+            when (verification) {
+                is OtaVerificationResult.Verified -> {
+                    otaUpdateManager.launchSystemInstaller(this@MainActivity, verification)
+                }
+
+                is OtaVerificationResult.Rejected -> {
+                    Toast.makeText(
+                        this@MainActivity,
+                        "Güncelleme reddedildi (${verification.code}): ${verification.reason}",
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+        }
+    }
+
+    companion object {
+        private val otaCheckedThisSession = AtomicBoolean(false)
     }
 }

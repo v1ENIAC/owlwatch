@@ -13,33 +13,33 @@ import java.io.IOException
 import java.io.InputStream
 import java.net.URI
 import java.net.URL
-import java.net.URLEncoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import javax.net.ssl.HttpsURLConnection
 
 /**
- * OwlWatch uygulama içi OTA (Over-The-Air) güncelleme istemcisi.
+ * OwlWatch eşleştirmesiz, doğrudan GitHub Releases API tabanlı OTA güncelleme istemcisi.
  *
  * Güvenlik garantileri:
- * 1. Yalnızca izinli HTTPS uç noktalarına (`projecttienediagadv.net.tr`, `oracle-staging.projecttienediagadv.net.tr`) izin verir.
- * 2. `Authorization: Bearer <token>` + `If-None-Match` ETag başlıklarıyla özel sürüm manifestini okur.
+ * 1. Yalnızca HTTPS ve izinli GitHub alan adlarına (`api.github.com`, `github.com`,
+ *    `objects.githubusercontent.com`, `release-assets.githubusercontent.com`,
+ *    `github-releases.githubusercontent.com`) izin verir; yönlendirmeleri her adımda doğrular.
+ * 2. Eşleştirme/token gerektirmez; `If-None-Match` ETag desteğiyle doğrudan
+ *    `https://api.github.com/repos/v1ENIAC/owlwatch/releases/latest` uç noktasını sorgular.
  * 3. İndirilen APK'yı yalnızca `cacheDir/ota/owlwatch-update.apk` yoluna (path traversal korumalı) yazar.
  * 4. İndirme sırasında akış (streaming) SHA-256 doğrulaması yapar; uyuşmazsa dosyayı derhal siler.
  * 5. `SigningInfo` / `getPackageArchiveInfo` ile indirilen APK'nın imza sertifikası SHA-256 parmak izini
- *    kurulu uygulamanın kendi imza parmak iziyle birebir doğrular; uyuşmazsa dosyayı silip kurulumu reddeder.
+ *    kurulu uygulamanın kendi imza parmak iziyle birebir doğrular (anti-downgrade dahil); uyuşmazsa siler.
  * 6. Doğrulanan APK'yı dinamik `FileProvider` (`${context.packageName}.fileprovider`) üzerinden yükleyiciye iletir.
  */
 class OtaUpdateManager(
-    private val versionUrl: String = DEFAULT_VERSION_URL,
-    private val downloadBaseUrl: String = DEFAULT_DOWNLOAD_BASE_URL,
+    private val releasesLatestUrl: String = DEFAULT_RELEASES_LATEST_URL,
     private val connectTimeoutMs: Int = DEFAULT_CONNECT_TIMEOUT_MS,
     private val readTimeoutMs: Int = DEFAULT_READ_TIMEOUT_MS
 ) {
 
     init {
-        requireHttpsUrl(versionUrl)
-        requireHttpsUrl(downloadBaseUrl)
+        requireHttpsUrl(releasesLatestUrl)
     }
 
     data class ApkArtifact(
@@ -58,12 +58,19 @@ class OtaUpdateManager(
         val apks: List<ApkArtifact>
     )
 
+    data class GithubReleaseAssets(
+        val tagName: String,
+        val manifestDownloadUrl: String,
+        val apkDownloadUrls: Map<String, String>
+    )
+
     sealed class UpdateCheckResult {
         data class NotModified(val etag: String?) : UpdateCheckResult()
         data class UpToDate(val manifest: ReleaseManifest, val etag: String?) : UpdateCheckResult()
         data class UpdateAvailable(
             val manifest: ReleaseManifest,
             val selectedApk: ApkArtifact,
+            val downloadUrl: String,
             val etag: String?
         ) : UpdateCheckResult()
     }
@@ -94,63 +101,94 @@ class OtaUpdateManager(
     }
 
     /**
-     * Sunucudan son sürüm manifestini HTTPS + Bearer + opsiyonel `If-None-Match` ETag ile kontrol eder.
+     * Doğrudan GitHub Releases API (`/releases/latest`) üzerinden son sürümü ETag desteğiyle denetler.
      */
     fun checkForUpdate(
-        bearerToken: String,
         currentVersionCode: Int,
         deviceSdkInt: Int = Build.VERSION.SDK_INT,
         supportedAbis: List<String> = Build.SUPPORTED_ABIS.toList(),
         previousEtag: String? = null
     ): UpdateCheckResult {
-        requireHttpsUrl(versionUrl)
-        require(bearerToken.isNotBlank()) { "Bearer token boş olamaz." }
+        requireHttpsUrl(releasesLatestUrl)
 
-        val conn = openSecureGet(versionUrl, bearerToken, previousEtag)
-        return try {
-            val status = conn.responseCode
-            val responseEtag = conn.getHeaderField("ETag")?.trim()?.takeIf { it.isNotEmpty() }
+        val releaseConn = openSecureGetFollowingRedirects(
+            initialUrl = releasesLatestUrl,
+            acceptHeader = "application/vnd.github+json",
+            etag = previousEtag
+        )
+        val (releaseBody, responseEtag) = try {
+            val status = releaseConn.responseCode
+            val etag = releaseConn.getHeaderField("ETag")?.trim()?.takeIf { it.isNotEmpty() }
             if (status == HttpsURLConnection.HTTP_NOT_MODIFIED) {
-                return UpdateCheckResult.NotModified(responseEtag ?: previousEtag)
+                return UpdateCheckResult.NotModified(etag ?: previousEtag)
             }
-            if (status == 503) {
-                throw IOException("Sunucuda GitHub güncelleme anahtarı (OWLWATCH_GITHUB_PAT) henüz tanımlı değil.")
+            if (status == HttpsURLConnection.HTTP_NOT_FOUND) {
+                throw IOException(PRIVATE_REPO_404_MESSAGE)
             }
-            if (status == 401 || status == 403) {
-                throw SecurityException("Cihaz eşleştirmesi geçersiz veya süresi dolmuş. Lütfen panelden yeniden eşleştirin.")
+            if (status == 403 || status == 429) {
+                throw IOException("GitHub API istek limiti aşıldı (HTTP $status). Lütfen birkaç dakika sonra tekrar deneyin.")
             }
             if (status !in 200..299) {
-                throw IOException("OTA sürüm kontrolü başarısız: HTTP $status")
+                throw IOException("GitHub sürüm kontrolü başarısız: HTTP $status")
             }
-            val body = conn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
-            val manifest = parseManifest(body)
-            if (!isUpdateAvailable(currentVersionCode, manifest, deviceSdkInt)) {
-                return UpdateCheckResult.UpToDate(manifest, responseEtag)
-            }
-            val selectedApk = selectBestApkForAbis(manifest.apks, supportedAbis)
-                ?: throw IOException("Cihaz ABI'siyle uyumlu APK bulunamadı.")
-            UpdateCheckResult.UpdateAvailable(manifest, selectedApk, responseEtag)
+            val body = releaseConn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+            body to etag
         } finally {
-            conn.disconnect()
+            releaseConn.disconnect()
         }
+
+        val githubAssets = parseGithubLatestRelease(releaseBody)
+
+        val manifestConn = openSecureGetFollowingRedirects(
+            initialUrl = githubAssets.manifestDownloadUrl,
+            acceptHeader = "application/json",
+            etag = null
+        )
+        val manifestBody = try {
+            val status = manifestConn.responseCode
+            if (status !in 200..299) {
+                throw IOException("release-manifest.json indirilemedi: HTTP $status")
+            }
+            manifestConn.inputStream.bufferedReader(StandardCharsets.UTF_8).use { it.readText() }
+        } finally {
+            manifestConn.disconnect()
+        }
+
+        val manifest = parseManifest(manifestBody)
+        if (!isUpdateAvailable(currentVersionCode, manifest, deviceSdkInt)) {
+            return UpdateCheckResult.UpToDate(manifest, responseEtag)
+        }
+        val selectedApk = selectBestApkForAbis(manifest.apks, supportedAbis)
+            ?: throw IOException("Cihaz ABI'siyle uyumlu APK bulunamadı.")
+        val apkDownloadUrl = githubAssets.apkDownloadUrls[selectedApk.fileName]
+            ?: throw IOException("GitHub sürümünde '${selectedApk.fileName}' indirme bağlantısı bulunamadı.")
+
+        requireHttpsUrl(apkDownloadUrl)
+        return UpdateCheckResult.UpdateAvailable(
+            manifest = manifest,
+            selectedApk = selectedApk,
+            downloadUrl = apkDownloadUrl,
+            etag = responseEtag
+        )
     }
 
     /**
-     * APK'yı `cacheDir/ota/owlwatch-update.apk` yoluna indirir, akış SHA-256 doğrulamasını ve
-     * `SigningInfo` sertifika parmak izi doğrulamasını uygular. Hata durumunda dosyayı derhal siler.
+     * GitHub Release APK dosyasını `cacheDir/ota/owlwatch-update.apk` yoluna indirir,
+     * akış SHA-256 doğrulamasını ve `SigningInfo` sertifika parmak izi doğrulamasını uygular.
      */
     fun downloadAndVerifyApk(
         context: Context,
-        bearerToken: String,
+        downloadUrl: String,
         artifact: ApkArtifact,
         expectedVersionCode: Int,
         onProgress: ((downloadedBytes: Long, totalBytes: Long) -> Unit)? = null
     ): OtaVerificationResult {
-        val downloadUrl = runCatching { buildApkDownloadUrl(downloadBaseUrl, artifact.fileName) }
-            .getOrElse { err ->
-                val code = if (err is SecurityException) RejectionCode.INSECURE_URL else RejectionCode.PATH_TRAVERSAL
-                return OtaVerificationResult.Rejected(code, err.message ?: "Geçersiz indirme URL'si")
-            }
+        runCatching { requireHttpsUrl(downloadUrl) }.onFailure { err ->
+            return OtaVerificationResult.Rejected(
+                RejectionCode.INSECURE_URL,
+                err.message ?: "Geçersiz veya izinli olmayan indirme URL'si"
+            )
+        }
 
         val targetFile = runCatching { resolveSafeOtaFile(context.cacheDir) }
             .getOrElse { err ->
@@ -160,29 +198,24 @@ class OtaUpdateManager(
                 )
             }
 
-        val conn = runCatching { openSecureGet(downloadUrl, bearerToken, etag = null) }
-            .getOrElse { err ->
-                return OtaVerificationResult.Rejected(
-                    if (err is SecurityException) RejectionCode.INSECURE_URL else RejectionCode.IO_ERROR,
-                    err.message ?: "HTTPS bağlantısı açılamadı"
-                )
-            }
+        val conn = runCatching {
+            openSecureGetFollowingRedirects(
+                initialUrl = downloadUrl,
+                acceptHeader = "application/octet-stream",
+                etag = null
+            )
+        }.getOrElse { err ->
+            return OtaVerificationResult.Rejected(
+                if (err is SecurityException) RejectionCode.INSECURE_URL else RejectionCode.IO_ERROR,
+                err.message ?: "HTTPS bağlantısı açılamadı"
+            )
+        }
 
         val shaResult = try {
             val status = conn.responseCode
-            if (status == 503) {
+            if (status == HttpsURLConnection.HTTP_NOT_FOUND) {
                 deleteQuietly(targetFile)
-                return OtaVerificationResult.Rejected(
-                    RejectionCode.IO_ERROR,
-                    "Sunucuda GitHub güncelleme anahtarı (OWLWATCH_GITHUB_PAT) henüz tanımlı değil."
-                )
-            }
-            if (status == 401 || status == 403) {
-                deleteQuietly(targetFile)
-                return OtaVerificationResult.Rejected(
-                    RejectionCode.IO_ERROR,
-                    "Cihaz eşleştirmesi geçersiz veya süresi dolmuş. Lütfen panelden yeniden eşleştirin."
-                )
+                return OtaVerificationResult.Rejected(RejectionCode.IO_ERROR, PRIVATE_REPO_404_MESSAGE)
             }
             if (status !in 200..299) {
                 deleteQuietly(targetFile)
@@ -262,21 +295,51 @@ class OtaUpdateManager(
         context.startActivity(installIntent)
     }
 
-    private fun openSecureGet(urlString: String, bearerToken: String, etag: String?): HttpsURLConnection {
-        requireHttpsUrl(urlString)
-        val conn = (URL(urlString).openConnection() as? HttpsURLConnection)
-            ?: throw SecurityException("Yalnızca HTTPS bağlantıları desteklenir.")
-        conn.requestMethod = "GET"
-        conn.instanceFollowRedirects = false
-        conn.connectTimeout = connectTimeoutMs
-        conn.readTimeout = readTimeoutMs
-        conn.useCaches = false
-        conn.setRequestProperty("Authorization", "Bearer $bearerToken")
-        conn.setRequestProperty("Accept", "application/json, application/vnd.android.package-archive")
-        if (!etag.isNullOrBlank()) {
-            conn.setRequestProperty("If-None-Match", etag.trim())
+    /**
+     * İzinli GitHub alan adları dışına çıkmadan en fazla 5 HTTPS yönlendirmesini güvenli takip eder.
+     */
+    private fun openSecureGetFollowingRedirects(
+        initialUrl: String,
+        acceptHeader: String,
+        etag: String?
+    ): HttpsURLConnection {
+        var currentUrl = initialUrl
+        var remainingHops = MAX_REDIRECT_HOPS
+
+        while (true) {
+            requireHttpsUrl(currentUrl)
+            val conn = (URL(currentUrl).openConnection() as? HttpsURLConnection)
+                ?: throw SecurityException("Yalnızca HTTPS bağlantıları desteklenir.")
+            conn.requestMethod = "GET"
+            conn.instanceFollowRedirects = false
+            conn.connectTimeout = connectTimeoutMs
+            conn.readTimeout = readTimeoutMs
+            conn.useCaches = false
+            conn.setRequestProperty("Accept", acceptHeader)
+            conn.setRequestProperty("User-Agent", USER_AGENT)
+            conn.setRequestProperty("X-GitHub-Api-Version", "2022-11-28")
+            if (!etag.isNullOrBlank() && currentUrl == initialUrl) {
+                conn.setRequestProperty("If-None-Match", etag.trim())
+            }
+
+            val status = conn.responseCode
+            if (status in REDIRECT_STATUS_CODES) {
+                val location = conn.getHeaderField("Location")?.trim()
+                conn.disconnect()
+                if (location.isNullOrEmpty()) {
+                    throw IOException("Yönlendirme yanıtında Location başlığı eksik (HTTP $status).")
+                }
+                if (remainingHops <= 0) {
+                    throw IOException("Çok fazla HTTP yönlendirmesi tespit edildi.")
+                }
+                val resolved = URI(currentUrl).resolve(location).toString()
+                requireHttpsUrl(resolved)
+                currentUrl = resolved
+                remainingHops--
+                continue
+            }
+            return conn
         }
-        return conn
     }
 
     private fun getInstalledVersionCode(context: Context): Long {
@@ -354,8 +417,8 @@ class OtaUpdateManager(
     }
 
     companion object {
-        const val DEFAULT_VERSION_URL = "https://projecttienediagadv.net.tr/api/owlwatch/version"
-        const val DEFAULT_DOWNLOAD_BASE_URL = "https://projecttienediagadv.net.tr/api/owlwatch/download"
+        const val DEFAULT_RELEASES_LATEST_URL = "https://api.github.com/repos/v1ENIAC/owlwatch/releases/latest"
+        const val USER_AGENT = "Owlwatch-Android"
         const val OTA_SUBDIR = "ota"
         const val OTA_APK_FILENAME = "owlwatch-update.apk"
         const val APK_MIME_TYPE = "application/vnd.android.package-archive"
@@ -363,18 +426,27 @@ class OtaUpdateManager(
         const val DEFAULT_READ_TIMEOUT_MS = 30_000
         const val MAX_APK_BYTES = 150L * 1024L * 1024L
         const val MAX_JSON_DEPTH = 32
+        const val MAX_REDIRECT_HOPS = 5
+
+        const val PRIVATE_REPO_404_MESSAGE =
+            "GitHub reposu Private olduğu için doğrudan sürüm alınamadı. " +
+                "Doğrudan GitHub güncellemesi için v1ENIAC/owlwatch deposunu Public yapın (repoda hiçbir gizli anahtar yoktur)."
 
         val ALLOWED_OTA_HOSTS: Set<String> = setOf(
-            "projecttienediagadv.net.tr",
-            "oracle-staging.projecttienediagadv.net.tr"
+            "api.github.com",
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com"
         )
 
+        private val REDIRECT_STATUS_CODES = setOf(301, 302, 303, 307, 308)
         private const val STREAM_BUFFER_BYTES = 16 * 1024
         private val SAFE_APK_FILENAME_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9._-]{0,120}\\.apk$")
         private val SHA256_HEX_REGEX = Regex("^[0-9a-fA-F]{64}$")
 
         /**
-         * Yalnızca HTTPS şemasına ve izinli OTA alan adlarına sahip geçerli URL'leri kabul eder.
+         * Yalnızca HTTPS şemasına ve izinli GitHub OTA alan adlarına sahip geçerli URL'leri kabul eder.
          */
         fun requireHttpsUrl(rawUrl: String): URI {
             val trimmed = rawUrl.trim()
@@ -400,19 +472,41 @@ class OtaUpdateManager(
         }
 
         /**
-         * İndirilecek APK dosya adını allowlist regex ile doğrular ve güvenli HTTPS indirme URL'si üretir.
+         * GitHub `/releases/latest` JSON yanıtından `release-manifest.json` ve `.apk` varlıklarının
+         * `browser_download_url` adreslerini çıkarır ve her URL'yi `ALLOWED_OTA_HOSTS` ile doğrular.
          */
-        fun buildApkDownloadUrl(downloadBaseUrl: String, fileName: String): String {
-            requireHttpsUrl(downloadBaseUrl)
-            val cleanName = fileName.trim()
-            if (!SAFE_APK_FILENAME_REGEX.matches(cleanName) || cleanName.contains("..")) {
-                throw IllegalArgumentException("Geçersiz veya güvensiz APK dosya adı: $fileName")
+        fun parseGithubLatestRelease(jsonText: String): GithubReleaseAssets {
+            val root = SimpleJsonParser(jsonText, maxDepth = MAX_JSON_DEPTH).parseObject()
+            val tagName = root.optionalString("tag_name") ?: ""
+            val rawAssets = root["assets"] as? List<*>
+                ?: throw IllegalArgumentException("GitHub release yanıtında 'assets' listesi eksik.")
+
+            var manifestUrl: String? = null
+            val apkUrls = linkedMapOf<String, String>()
+
+            for (item in rawAssets) {
+                @Suppress("UNCHECKED_CAST")
+                val asset = item as? Map<String, Any?> ?: continue
+                val name = asset.optionalString("name") ?: continue
+                val url = asset.optionalString("browser_download_url") ?: continue
+
+                if (name == "release-manifest.json") {
+                    requireHttpsUrl(url)
+                    manifestUrl = url
+                } else if (SAFE_APK_FILENAME_REGEX.matches(name) && !name.contains("..")) {
+                    requireHttpsUrl(url)
+                    apkUrls[name] = url
+                }
             }
-            val separator = if (downloadBaseUrl.contains("?")) "&" else "?"
-            val encoded = URLEncoder.encode(cleanName, StandardCharsets.UTF_8.name())
-            val fullUrl = "${downloadBaseUrl}${separator}file=${encoded}"
-            requireHttpsUrl(fullUrl)
-            return fullUrl
+
+            if (manifestUrl == null) {
+                throw IllegalArgumentException("GitHub sürümünde 'release-manifest.json' dosyası bulunamadı.")
+            }
+            return GithubReleaseAssets(
+                tagName = tagName,
+                manifestDownloadUrl = manifestUrl,
+                apkDownloadUrls = apkUrls
+            )
         }
 
         /**
@@ -622,10 +716,6 @@ class OtaUpdateManager(
             )
         }
 
-        /**
-         * Kurulu uygulama ve indirilen APK'nın imza sertifikası SHA-256 parmak izi kümelerinin
-         * boş olmadığını ve birebir (sabit zamanlı karşılaştırma ile) eşleştiğini doğrular.
-         */
         fun verifySigningFingerprints(
             installedFingerprints: Set<String>,
             downloadedApkFingerprints: Set<String>

@@ -26,7 +26,6 @@ import tr.net.projecttienediagadv.owlwatch.ota.OtaUpdateManager.OtaVerificationR
 import tr.net.projecttienediagadv.owlwatch.ota.OtaUpdateManager.UpdateCheckResult
 import tr.net.projecttienediagadv.owlwatch.power.OemBatteryHelper
 import tr.net.projecttienediagadv.owlwatch.security.DeviceRole
-import tr.net.projecttienediagadv.owlwatch.security.SecureTokenStore
 import kotlin.math.roundToInt
 
 class SettingsActivity : AppCompatActivity() {
@@ -295,14 +294,6 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     private fun runOtaUpdateCheck() {
-        val bearerToken = SecureTokenStore(this).load()?.token?.takeIf { it.isNotBlank() }
-            ?: preferences.memberBearerToken?.takeIf { it.isNotBlank() }
-
-        if (bearerToken.isNullOrBlank()) {
-            binding.tvUpdateStatus.setText(R.string.settings_ota_pair_required)
-            return
-        }
-
         binding.btnCheckUpdate.isEnabled = false
         binding.tvUpdateStatus.setText(R.string.settings_ota_checking)
 
@@ -310,7 +301,6 @@ class SettingsActivity : AppCompatActivity() {
             try {
                 val checkResult = withContext(Dispatchers.IO) {
                     otaUpdateManager.checkForUpdate(
-                        bearerToken = bearerToken,
                         currentVersionCode = BuildConfig.VERSION_CODE,
                         previousEtag = preferences.otaManifestEtag
                     )
@@ -338,7 +328,7 @@ class SettingsActivity : AppCompatActivity() {
                         val verification = withContext(Dispatchers.IO) {
                             otaUpdateManager.downloadAndVerifyApk(
                                 context = applicationContext,
-                                bearerToken = bearerToken,
+                                downloadUrl = checkResult.downloadUrl,
                                 artifact = checkResult.selectedApk,
                                 expectedVersionCode = checkResult.manifest.versionCode
                             )
@@ -365,24 +355,10 @@ class SettingsActivity : AppCompatActivity() {
                 }
             } catch (err: Exception) {
                 val rawMessage = err.message.orEmpty()
-                binding.tvUpdateStatus.text = when {
-                    rawMessage.contains("503") ||
-                        rawMessage.contains("PAT", ignoreCase = true) ||
-                        rawMessage.contains("GITHUB", ignoreCase = true) -> {
-                        getString(R.string.settings_ota_server_pat_missing)
-                    }
-
-                    rawMessage.contains("401") || rawMessage.contains("403") -> {
-                        getString(R.string.settings_ota_token_invalid)
-                    }
-
-                    else -> {
-                        getString(
-                            R.string.settings_ota_failed,
-                            rawMessage.ifBlank { getString(R.string.settings_ota_unknown_error) }
-                        )
-                    }
-                }
+                binding.tvUpdateStatus.text = getString(
+                    R.string.settings_ota_failed,
+                    rawMessage.ifBlank { getString(R.string.settings_ota_unknown_error) }
+                )
             } finally {
                 binding.btnCheckUpdate.isEnabled = true
             }
