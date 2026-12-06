@@ -156,7 +156,7 @@ jobs:
               exit 1
             fi
             echo "Verifying APK signature: $apk"
-            verify_out="$("$APKSIGNER" verify --verbose --min-sdk-version 28 "$apk")"
+            verify_out="$("$APKSIGNER" verify --verbose --min-sdk-version 24 "$apk")"
             echo "$verify_out"
             if ! grep -q "Verified using v2 scheme (APK Signature Scheme v2): true" <<< "$verify_out"; then
               echo "::error::APK Signature Scheme v2 verification failed for $apk"
