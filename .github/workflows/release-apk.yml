@@ -7,7 +7,7 @@ on:
   workflow_dispatch:
     inputs:
       tag_name:
-        description: "Release tag name (e.g. v1.0.0)"
+        description: "Release tag name (e.g. v0.2.0)"
         required: true
         type: string
       prerelease:
@@ -46,7 +46,7 @@ jobs:
             TAG_NAME="${GITHUB_REF_NAME}"
           fi
           if [[ ! "${TAG_NAME}" =~ ^v([0-9]+)\.([0-9]+)\.([0-9]+)([-.][0-9A-Za-z.]+)?$ ]]; then
-            echo "::error::Invalid release tag format: '${TAG_NAME}'. Expected semantic version tag like v1.0.0."
+            echo "::error::Invalid release tag format: '${TAG_NAME}'. Expected semantic version tag like v0.2.0."
             exit 1
           fi
           MAJOR="${BASH_REMATCH[1]}"
@@ -195,8 +195,8 @@ jobs:
           release_tag = os.environ.get("RELEASE_TAG", "").lstrip("v")
 
           app_id = "tr.net.projecttienediagadv.owlwatch"
-          version_code = 1
-          version_name = release_tag or "1.0.0"
+          version_code = 2
+          version_name = release_tag or "0.2.0"
           min_sdk = 28
           abi_by_file = {}
 

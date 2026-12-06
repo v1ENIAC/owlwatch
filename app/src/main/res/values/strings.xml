@@ -78,6 +78,19 @@
     <string name="broadcaster_screen_off_note_title">Ekran Kapalı Yayın</string>
     <string name="broadcaster_screen_off_note_body">Yayın başladıktan sonra ekranı kapatıp cihazı kilitleyebilirsiniz. Ön plan servisi yayını kesintisiz sürdürür; izleyici olmadığında kamera pil koruması için otomatik uykuya geçer.</string>
 
+    <!-- TieneDiaga Panel Eşleştirme -->
+    <string name="broadcaster_cloud_pair_title">TieneDiaga Panel Eşleştirme</string>
+    <string name="broadcaster_cloud_pair_hint">6 haneli Pair Kodu</string>
+    <string name="broadcaster_cloud_btn_pair">Eşleştir</string>
+    <string name="broadcaster_cloud_btn_unpair">Eşleşmeyi Kaldır</string>
+    <string name="broadcaster_cloud_status_unpaired">Cihaz bağlı değil • /uyeler/owlwatch/ panelinden 6 haneli kod üretin.</string>
+    <string name="broadcaster_cloud_status_pairing">Eşleştiriliyor…</string>
+    <string name="broadcaster_cloud_status_paired">Bağlı cihaz: %1$s</string>
+    <string name="broadcaster_cloud_camera_permission_required">Uzaktan canlı yayın için kamera izni gereklidir.</string>
+    <string name="broadcaster_cloud_pair_required">Uzaktan yayın için önce TieneDiaga paneli ile cihazı eşleştirin.</string>
+    <string name="broadcaster_cloud_live_stats">Bulut canlı • Kare #%1$d • %2$d ms • %3$s</string>
+    <string name="broadcaster_cloud_remote_stopped">Yayın web panelden uzaktan durduruldu.</string>
+
     <!-- Ayarlar Ekranı -->
     <string name="settings_title">Ayarlar</string>
 
