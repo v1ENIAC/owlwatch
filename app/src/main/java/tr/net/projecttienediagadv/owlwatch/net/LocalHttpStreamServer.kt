@@ -1,0 +1,460 @@
+package tr.net.projecttienediagadv.owlwatch.net
+
+import java.io.BufferedInputStream
+import java.io.ByteArrayOutputStream
+import java.io.InputStream
+import java.io.OutputStream
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.net.URLDecoder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
+import java.util.Locale
+import java.util.concurrent.ConcurrentHashMap
+import java.util.concurrent.ExecutorService
+import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
+
+/**
+ * Kapalı Devre (LAN) ve doğrudan Uzak IP:Port bağlantıları için saf JVM HTTP/1.1 kamera akış sunucusu.
+ *
+ * - `GET /frame?afterSeq=<n>&wait=1`: Long-poll destekli canlı JPEG kare dağıtımı (20+ FPS).
+ * - `POST /command`: İzleyiciden gelen `flash`, `quality`, `disconnect` JSON komutlarını işler.
+ * - Tüm istekler `X-Owl-Pin` başlığı veya `?pin=` sorgu parametresi ile sabit zamanlı doğrulanır.
+ */
+class LocalHttpStreamServer(
+    private val listener: Listener? = null
+) {
+
+    sealed class Command {
+        data class Flash(val enabled: Boolean) : Command()
+        data class Quality(val preset: String) : Command()
+        data object Disconnect : Command()
+    }
+
+    interface Listener {
+        fun onViewersChanged(viewerIps: List<String>) {}
+        fun onCommand(command: Command) {}
+        fun onError(message: String) {}
+    }
+
+    private data class FrameSnapshot(
+        val seq: Long,
+        val jpegBytes: ByteArray,
+        val battery: Int,
+        val isCharging: Boolean,
+        val tempC: Float?,
+        val flashOn: Boolean,
+        val mode: String
+    )
+
+    private val running = AtomicBoolean(false)
+    private val seqCounter = AtomicLong(0L)
+    private val frameLock = Object()
+    private val activeViewers = ConcurrentHashMap<String, Long>()
+
+    @Volatile
+    private var lastReportedViewers: List<String> = emptyList()
+
+    @Volatile
+    private var lastViewerPruneMs: Long = 0L
+
+    @Volatile
+    private var activePin: String = ""
+
+    @Volatile
+    private var latestFrame: FrameSnapshot? = null
+
+    @Volatile
+    private var currentFps: Double = 0.0
+
+    private var fpsWindowStartMs: Long = 0L
+    private var fpsWindowFrames: Int = 0
+
+    @Volatile
+    private var serverSocket: ServerSocket? = null
+
+    @Volatile
+    private var acceptThread: Thread? = null
+
+    @Volatile
+    private var workerExecutor: ExecutorService? = null
+
+    fun isRunning(): Boolean = running.get()
+
+    /**
+     * Belirtilen TCP portunda PIN korumalı HTTP/1.1 akış sunucusunu başlatır.
+     */
+    fun start(port: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT, pin: String) {
+        require(port in ClosedNetworkTransport.MIN_PORT..ClosedNetworkTransport.MAX_PORT) {
+            "Geçersiz port: $port"
+        }
+        require(pin.isNotBlank()) { "PIN boş olamaz." }
+
+        stop()
+
+        activePin = pin.trim()
+        seqCounter.set(0L)
+        latestFrame = null
+        currentFps = 0.0
+        fpsWindowStartMs = System.currentTimeMillis()
+        fpsWindowFrames = 0
+        activeViewers.clear()
+        lastReportedViewers = emptyList()
+
+        val socket = try {
+            ServerSocket().apply {
+                reuseAddress = true
+                bind(InetSocketAddress(port))
+            }
+        } catch (err: Exception) {
+            listener?.onError("Yerel akış sunucusu port $port üzerinde açılamadı: ${err.message}")
+            return
+        }
+
+        serverSocket = socket
+        val executor = Executors.newCachedThreadPool()
+        workerExecutor = executor
+        running.set(true)
+
+        val thread = Thread({
+            while (running.get() && !socket.isClosed) {
+                try {
+                    val client = socket.accept()
+                    executor.execute { handleClient(client) }
+                } catch (err: Exception) {
+                    if (running.get() && !socket.isClosed) {
+                        listener?.onError("Bağlantı kabul hatası: ${err.message}")
+                    }
+                }
+            }
+        }, "OwlwatchLocalHttpAccept").apply {
+            isDaemon = true
+            start()
+        }
+        acceptThread = thread
+    }
+
+    /**
+     * Yeni yakalanan JPEG karesini yayınlar ve long-poll bekleyen tüm izleyicileri anında uyandırır.
+     */
+    fun publishFrame(
+        jpegBytes: ByteArray,
+        battery: Int,
+        isCharging: Boolean,
+        tempC: Float?,
+        flashOn: Boolean,
+        mode: String
+    ) {
+        if (!running.get()) return
+        val nextSeq = seqCounter.incrementAndGet()
+        val nowMs = System.currentTimeMillis()
+
+        val snapshot = FrameSnapshot(
+            seq = nextSeq,
+            jpegBytes = jpegBytes,
+            battery = battery,
+            isCharging = isCharging,
+            tempC = tempC,
+            flashOn = flashOn,
+            mode = mode
+        )
+
+        synchronized(frameLock) {
+            fpsWindowFrames++
+            val elapsedMs = nowMs - fpsWindowStartMs
+            if (elapsedMs >= 1_000L) {
+                currentFps = (fpsWindowFrames * 1000.0) / elapsedMs.toDouble()
+                fpsWindowStartMs = nowMs
+                fpsWindowFrames = 0
+            }
+            latestFrame = snapshot
+            frameLock.notifyAll()
+        }
+
+        if (nowMs - lastViewerPruneMs >= VIEWER_PRUNE_INTERVAL_MS) {
+            lastViewerPruneMs = nowMs
+            pruneAndNotifyViewers(nowMs)
+        }
+    }
+
+    /**
+     * Sunucuyu, aktif soketleri ve bekleyen izleyicileri temiz biçimde durdurur.
+     */
+    fun stop() {
+        if (!running.getAndSet(false)) {
+            runCatching { serverSocket?.close() }
+            serverSocket = null
+            return
+        }
+
+        synchronized(frameLock) {
+            frameLock.notifyAll()
+        }
+
+        val socket = serverSocket
+        serverSocket = null
+        if (socket != null) {
+            runCatching { socket.close() }
+        }
+
+        acceptThread?.interrupt()
+        acceptThread = null
+
+        val exec = workerExecutor
+        workerExecutor = null
+        exec?.shutdownNow()
+
+        activeViewers.clear()
+        if (lastReportedViewers.isNotEmpty()) {
+            lastReportedViewers = emptyList()
+            listener?.onViewersChanged(emptyList())
+        }
+        latestFrame = null
+    }
+
+    private fun handleClient(client: Socket) {
+        try {
+            client.use { socket ->
+                socket.soTimeout = CLIENT_SO_TIMEOUT_MS
+                socket.tcpNoDelay = true
+
+                val input = BufferedInputStream(socket.getInputStream())
+                val output = socket.getOutputStream()
+
+                val requestLine = readAsciiLine(input) ?: return
+                val parts = requestLine.split(" ")
+                if (parts.size < 2) {
+                    writeJsonResponse(output, 400, "Bad Request", """{"error":"bad_request"}""")
+                    return
+                }
+                val method = parts[0].uppercase(Locale.US)
+                val rawTarget = parts[1]
+
+                val headers = HashMap<String, String>()
+                var headerCount = 0
+                while (headerCount < MAX_HEADERS) {
+                    val line = readAsciiLine(input) ?: break
+                    if (line.isEmpty()) break
+                    val colon = line.indexOf(':')
+                    if (colon > 0) {
+                        val key = line.substring(0, colon).trim().lowercase(Locale.US)
+                        val value = line.substring(colon + 1).trim()
+                        headers[key] = value
+                    }
+                    headerCount++
+                }
+
+                val qIndex = rawTarget.indexOf('?')
+                val path = if (qIndex >= 0) rawTarget.substring(0, qIndex) else rawTarget
+                val queryParams = if (qIndex >= 0) parseQueryParams(rawTarget.substring(qIndex + 1)) else emptyMap()
+
+                val suppliedPin = headers["x-owl-pin"] ?: queryParams["pin"] ?: ""
+                if (!constantTimeEquals(activePin, suppliedPin)) {
+                    writeJsonResponse(output, 401, "Unauthorized", """{"error":"unauthorized"}""")
+                    return
+                }
+
+                val viewerIp = socket.inetAddress?.hostAddress ?: "unknown"
+                recordViewerActivity(viewerIp)
+
+                when {
+                    method == "GET" && path == "/frame" -> handleGetFrame(queryParams, output)
+                    method == "POST" && path == "/command" -> handlePostCommand(headers, input, output)
+                    else -> writeJsonResponse(output, 404, "Not Found", """{"error":"not_found"}""")
+                }
+            }
+        } catch (_: Exception) {
+            // İstemci bağlantıyı erken kapattı veya zaman aşımı oluştu.
+        }
+    }
+
+    private fun handleGetFrame(queryParams: Map<String, String>, output: OutputStream) {
+        val afterSeq = queryParams["afterSeq"]?.toLongOrNull() ?: 0L
+        val waitParam = queryParams["wait"]
+        val shouldWait = waitParam == "1" || waitParam.equals("true", ignoreCase = true)
+
+        var frame: FrameSnapshot?
+        synchronized(frameLock) {
+            frame = latestFrame
+            if (shouldWait && (frame == null || (frame?.seq ?: 0L) <= afterSeq)) {
+                val deadline = System.currentTimeMillis() + LONG_POLL_TIMEOUT_MS
+                while (running.get() && (latestFrame == null || (latestFrame?.seq ?: 0L) <= afterSeq)) {
+                    val remaining = deadline - System.currentTimeMillis()
+                    if (remaining <= 0L) break
+                    try {
+                        frameLock.wait(remaining)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                }
+                frame = latestFrame
+            }
+        }
+
+        val ready = frame
+        if (ready == null || ready.seq <= afterSeq) {
+            val noContent = "HTTP/1.1 204 No Content\r\n" +
+                "Connection: close\r\n" +
+                "Cache-Control: no-store\r\n" +
+                "\r\n"
+            output.write(noContent.toByteArray(StandardCharsets.US_ASCII))
+            output.flush()
+            return
+        }
+
+        val tempHeader = ready.tempC?.let { String.format(Locale.US, "%.1f", it) } ?: ""
+        val fpsHeader = String.format(Locale.US, "%.1f", currentFps)
+        val headerText = StringBuilder(256)
+            .append("HTTP/1.1 200 OK\r\n")
+            .append("Content-Type: image/jpeg\r\n")
+            .append("Content-Length: ").append(ready.jpegBytes.size).append("\r\n")
+            .append("Connection: close\r\n")
+            .append("Cache-Control: no-store\r\n")
+            .append("X-Owl-Seq: ").append(ready.seq).append("\r\n")
+            .append("X-Owl-Battery: ").append(ready.battery).append("\r\n")
+            .append("X-Owl-Charging: ").append(if (ready.isCharging) "1" else "0").append("\r\n")
+            .append("X-Owl-Temp: ").append(tempHeader).append("\r\n")
+            .append("X-Owl-Flash: ").append(if (ready.flashOn) "1" else "0").append("\r\n")
+            .append("X-Owl-Mode: ").append(ready.mode).append("\r\n")
+            .append("X-Owl-Fps: ").append(fpsHeader).append("\r\n")
+            .append("\r\n")
+            .toString()
+
+        output.write(headerText.toByteArray(StandardCharsets.US_ASCII))
+        output.write(ready.jpegBytes)
+        output.flush()
+    }
+
+    private fun handlePostCommand(
+        headers: Map<String, String>,
+        input: InputStream,
+        output: OutputStream
+    ) {
+        val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_COMMAND_BODY_BYTES) ?: 0
+        val bodyBytes = ByteArray(contentLength)
+        var readTotal = 0
+        while (readTotal < contentLength) {
+            val n = input.read(bodyBytes, readTotal, contentLength - readTotal)
+            if (n <= 0) break
+            readTotal += n
+        }
+        val body = String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8)
+        val command = parseCommandJson(body)
+        if (command != null) {
+            listener?.onCommand(command)
+        }
+        writeJsonResponse(output, 200, "OK", """{"ok":true}""")
+    }
+
+    private fun recordViewerActivity(ip: String) {
+        val nowMs = System.currentTimeMillis()
+        activeViewers[ip] = nowMs
+        pruneAndNotifyViewers(nowMs)
+    }
+
+    private fun pruneAndNotifyViewers(nowMs: Long) {
+        val cutoff = nowMs - VIEWER_EXPIRY_MS
+        activeViewers.entries.removeIf { it.value < cutoff }
+        val currentList = activeViewers.keys.sorted()
+        if (currentList != lastReportedViewers) {
+            lastReportedViewers = currentList
+            listener?.onViewersChanged(currentList)
+        }
+    }
+
+    private fun writeJsonResponse(output: OutputStream, statusCode: Int, reason: String, json: String) {
+        val body = json.toByteArray(StandardCharsets.UTF_8)
+        val header = "HTTP/1.1 $statusCode $reason\r\n" +
+            "Content-Type: application/json\r\n" +
+            "Content-Length: ${body.size}\r\n" +
+            "Connection: close\r\n" +
+            "Cache-Control: no-store\r\n" +
+            "\r\n"
+        output.write(header.toByteArray(StandardCharsets.US_ASCII))
+        output.write(body)
+        output.flush()
+    }
+
+    private fun readAsciiLine(input: InputStream): String? {
+        val baos = ByteArrayOutputStream(128)
+        var prev = -1
+        var count = 0
+        while (count < MAX_LINE_BYTES) {
+            val b = input.read()
+            if (b == -1) {
+                return if (baos.size() == 0) null else baos.toString(StandardCharsets.US_ASCII.name())
+            }
+            if (b == '\n'.code) {
+                val raw = baos.toByteArray()
+                val len = if (prev == '\r'.code && raw.isNotEmpty()) raw.size - 1 else raw.size
+                return String(raw, 0, len, StandardCharsets.US_ASCII)
+            }
+            baos.write(b)
+            prev = b
+            count++
+        }
+        return baos.toString(StandardCharsets.US_ASCII.name())
+    }
+
+    companion object {
+        private const val LONG_POLL_TIMEOUT_MS = 2_500L
+        private const val CLIENT_SO_TIMEOUT_MS = 5_000
+        private const val VIEWER_EXPIRY_MS = 10_000L
+        private const val VIEWER_PRUNE_INTERVAL_MS = 2_000L
+        private const val MAX_HEADERS = 48
+        private const val MAX_LINE_BYTES = 2048
+        private const val MAX_COMMAND_BODY_BYTES = 512
+
+        private val TYPE_REGEX = Regex(""""type"\s*:\s*"([^"]+)"""")
+        private val ENABLED_REGEX = Regex(""""enabled"\s*:\s*(true|false)""", RegexOption.IGNORE_CASE)
+        private val PRESET_REGEX = Regex(""""preset"\s*:\s*"([^"]+)"""")
+
+        internal fun constantTimeEquals(expected: String, actual: String): Boolean {
+            if (expected.isEmpty() || actual.isEmpty()) return false
+            return MessageDigest.isEqual(
+                expected.toByteArray(StandardCharsets.UTF_8),
+                actual.toByteArray(StandardCharsets.UTF_8)
+            )
+        }
+
+        internal fun parseQueryParams(query: String): Map<String, String> {
+            if (query.isBlank()) return emptyMap()
+            val map = LinkedHashMap<String, String>()
+            for (pair in query.split("&")) {
+                if (pair.isEmpty()) continue
+                val eq = pair.indexOf('=')
+                if (eq > 0) {
+                    val key = runCatching { URLDecoder.decode(pair.substring(0, eq), "UTF-8") }
+                        .getOrDefault(pair.substring(0, eq))
+                    val value = runCatching { URLDecoder.decode(pair.substring(eq + 1), "UTF-8") }
+                        .getOrDefault(pair.substring(eq + 1))
+                    map[key] = value
+                }
+            }
+            return map
+        }
+
+        internal fun parseCommandJson(body: String): Command? {
+            val type = TYPE_REGEX.find(body)?.groupValues?.getOrNull(1)?.lowercase(Locale.US) ?: return null
+            return when (type) {
+                "flash" -> {
+                    val enabled = ENABLED_REGEX.find(body)?.groupValues?.getOrNull(1)
+                        ?.equals("true", ignoreCase = true) ?: false
+                    Command.Flash(enabled)
+                }
+
+                "quality" -> {
+                    val preset = PRESET_REGEX.find(body)?.groupValues?.getOrNull(1)?.trim()
+                        ?.takeIf { it.isNotEmpty() } ?: "hd"
+                    Command.Quality(preset)
+                }
+
+                "disconnect" -> Command.Disconnect
+                else -> null
+            }
+        }
+    }
+}

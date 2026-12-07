@@ -80,6 +80,21 @@ class CloudFrameBroadcaster(
     @Volatile
     private var activeToken: String = ""
 
+    @Volatile
+    private var activeLocalFrameSink: ((ByteArray, Int, Boolean, Float?, Boolean, String) -> Unit)? = null
+
+    @Volatile
+    private var cachedBattery: Int = -1
+
+    @Volatile
+    private var cachedCharging: Boolean = false
+
+    @Volatile
+    private var cachedTempC: Float? = null
+
+    @Volatile
+    private var lastTelemetryReadMs: Long = 0L
+
     private var cameraThread: HandlerThread? = null
     private var cameraHandler: Handler? = null
     private var cameraDevice: CameraDevice? = null
@@ -90,14 +105,19 @@ class CloudFrameBroadcaster(
 
     @SuppressLint("MissingPermission")
     fun start(
-        deviceBearerToken: String,
+        deviceBearerToken: String? = null,
         initialPreset: String = "hd",
-        useFrontCamera: Boolean = false
+        useFrontCamera: Boolean = false,
+        localFrameSink: ((jpegBytes: ByteArray, battery: Int, isCharging: Boolean, tempC: Float?, flashOn: Boolean, mode: String) -> Unit)? = null
     ) {
-        require(deviceBearerToken.isNotBlank()) { "Cihaz Bearer jetonu gerekli." }
+        val normalizedToken = deviceBearerToken?.trim().orEmpty()
+        require(normalizedToken.isNotEmpty() || localFrameSink != null) {
+            "Cihaz Bearer jetonu veya yerel akış hedefi gerekli."
+        }
         if (!running.compareAndSet(false, true)) return
 
-        activeToken = deviceBearerToken.trim()
+        activeToken = normalizedToken
+        activeLocalFrameSink = localFrameSink
         activeSpec = resolveQualitySpec(initialPreset)
         activeUseFrontCamera = useFrontCamera
         flashEnabled = false
@@ -106,6 +126,7 @@ class CloudFrameBroadcaster(
         lastCapturedAtMs.set(0L)
         clientSeqCounter.set(0L)
         lastRttMs.set(0L)
+        lastTelemetryReadMs = 0L
 
         val thread = HandlerThread("OwlwatchCloudCamera").apply { start() }
         val handler = Handler(thread.looper)
@@ -114,6 +135,13 @@ class CloudFrameBroadcaster(
 
         openCameraOnHandler(handler)
         startUploadWorkers()
+    }
+
+    /**
+     * Uzak veya yerel (LAN) kalite komutunu (`sd`, `hd`, `fhd`) anlık uygular.
+     */
+    fun applyRemoteQuality(preset: String) {
+        switchQualityPreset(preset)
     }
 
     /**
@@ -133,6 +161,7 @@ class CloudFrameBroadcaster(
     fun stop() {
         if (!running.getAndSet(false)) return
         latestYuvFrame.set(null)
+        activeLocalFrameSink = null
         flashEnabled = false
         hasFlashUnit = false
 
@@ -341,17 +370,67 @@ class CloudFrameBroadcaster(
         }
     }
 
+    private fun refreshCachedTelemetryIfNeeded() {
+        val nowMs = SystemClock.elapsedRealtime()
+        if (nowMs - lastTelemetryReadMs >= TELEMETRY_CACHE_INTERVAL_MS || lastTelemetryReadMs == 0L) {
+            lastTelemetryReadMs = nowMs
+            val telemetry = runCatching { batteryMonitor.readCurrentTelemetry() }.getOrNull()
+            if (telemetry != null) {
+                cachedBattery = telemetry.levelPercent
+                cachedCharging = telemetry.isCharging
+                cachedTempC = telemetry.temperatureCelsius
+            }
+        }
+    }
+
     private fun startUploadWorkers() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         uploadScope = scope
         synchronized(lock) {
             uploadJobs.clear()
-            repeat(UPLOAD_WORKER_COUNT) {
+            if (activeToken.isNotBlank()) {
+                repeat(UPLOAD_WORKER_COUNT) {
+                    val job = scope.launch {
+                        runUploadWorkerLoop()
+                    }
+                    uploadJobs.add(job)
+                }
+            } else {
                 val job = scope.launch {
-                    runUploadWorkerLoop()
+                    runLocalOnlyWorkerLoop()
                 }
                 uploadJobs.add(job)
             }
+        }
+    }
+
+    private suspend fun runLocalOnlyWorkerLoop() {
+        while (running.get()) {
+            val rawFrame = latestYuvFrame.getAndSet(null)
+            if (rawFrame == null) {
+                delay(IDLE_POLL_MS)
+                continue
+            }
+
+            val spec = activeSpec
+            val jpegBytes = compressNv21ToJpeg(rawFrame, spec.jpegQuality)
+            if (jpegBytes == null) {
+                delay(IDLE_POLL_MS)
+                continue
+            }
+
+            refreshCachedTelemetryIfNeeded()
+            val seq = clientSeqCounter.incrementAndGet()
+            val torchState = hasFlashUnit && flashEnabled
+            activeLocalFrameSink?.invoke(
+                jpegBytes,
+                cachedBattery,
+                cachedCharging,
+                cachedTempC,
+                torchState,
+                spec.preset
+            )
+            listener.onFramePushed(seq, 0L, torchState, spec.preset)
         }
     }
 
@@ -377,16 +456,28 @@ class CloudFrameBroadcaster(
                 continue
             }
 
+            refreshCachedTelemetryIfNeeded()
             val clientSeq = clientSeqCounter.incrementAndGet()
-            val telemetry = runCatching { batteryMonitor.readCurrentTelemetry() }.getOrNull()
+            val torchState = hasFlashUnit && flashEnabled
+
+            // Yerel HTTP akış sunucusu da açıksa ağ gecikmesi beklemeden anında besle.
+            activeLocalFrameSink?.invoke(
+                jpegBytes,
+                cachedBattery,
+                cachedCharging,
+                cachedTempC,
+                torchState,
+                spec.preset
+            )
+
             try {
                 val result = client.pushFrame(
                     token = activeToken,
                     jpegBytes = jpegBytes,
-                    battery = telemetry?.levelPercent ?: -1,
-                    isCharging = telemetry?.isCharging ?: false,
-                    tempC = telemetry?.temperatureCelsius,
-                    flashOn = hasFlashUnit && flashEnabled,
+                    battery = cachedBattery,
+                    isCharging = cachedCharging,
+                    tempC = cachedTempC,
+                    flashOn = torchState,
                     mode = spec.preset,
                     clientSeq = clientSeq
                 )
@@ -480,6 +571,7 @@ class CloudFrameBroadcaster(
         private const val UPLOAD_WORKER_COUNT = 2
         private const val HIGH_RTT_THRESHOLD_MS = 180L
         private const val MIN_ADAPTIVE_JPEG_QUALITY = 42
+        private const val TELEMETRY_CACHE_INTERVAL_MS = 4_000L
 
         private val SPEC_SD = QualitySpec("sd", 640, 360, 54)
         private val SPEC_HD = QualitySpec("hd", 960, 540, 60)

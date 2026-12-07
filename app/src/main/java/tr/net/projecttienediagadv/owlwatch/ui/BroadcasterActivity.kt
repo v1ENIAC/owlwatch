@@ -38,6 +38,7 @@ import tr.net.projecttienediagadv.owlwatch.databinding.ActivityBroadcasterBindin
 import tr.net.projecttienediagadv.owlwatch.media.CloudFrameBroadcaster
 import tr.net.projecttienediagadv.owlwatch.net.ClosedNetworkTransport
 import tr.net.projecttienediagadv.owlwatch.net.CloudPairAndStreamClient
+import tr.net.projecttienediagadv.owlwatch.net.LocalHttpStreamServer
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetry
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetryMonitor
 import tr.net.projecttienediagadv.owlwatch.power.ThermalLevel
@@ -68,6 +69,7 @@ class BroadcasterActivity : AppCompatActivity() {
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
 
     private var closedNetworkTransport: ClosedNetworkTransport? = null
+    private var localHttpStreamServer: LocalHttpStreamServer? = null
     private var cloudFrameBroadcaster: CloudFrameBroadcaster? = null
     private var selectedMode: MainActivity.BroadcastMode = MainActivity.BroadcastMode.REMOTE
     private var useFrontCamera: Boolean = false
@@ -188,6 +190,8 @@ class BroadcasterActivity : AppCompatActivity() {
     override fun onDestroy() {
         cloudFrameBroadcaster?.stop()
         cloudFrameBroadcaster = null
+        localHttpStreamServer?.stop()
+        localHttpStreamServer = null
         closedNetworkTransport?.release()
         closedNetworkTransport = null
         uiScope.cancel()
@@ -442,27 +446,19 @@ class BroadcasterActivity : AppCompatActivity() {
                     Toast.makeText(this, R.string.broadcaster_pin_required, Toast.LENGTH_SHORT).show()
                     return
                 }
+                if (!ensureCameraPermission()) return
             }
 
             MainActivity.BroadcastMode.REMOTE -> {
                 val panelUnlocked = preferences.cloudPanelUnlocked
                 val creds = if (panelUnlocked) secureTokenStore.load() else null
-                if (panelUnlocked && creds != null) {
-                    val hasCamera = ContextCompat.checkSelfPermission(
-                        this,
-                        Manifest.permission.CAMERA
-                    ) == PackageManager.PERMISSION_GRANTED
-                    if (!hasCamera) {
-                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                        return
-                    }
-                } else if (!panelUnlocked) {
+                if (!panelUnlocked) {
                     val pin = binding.etRemotePin.text?.toString()?.trim().orEmpty()
                     if (pin.length < 4) {
                         Toast.makeText(this, R.string.broadcaster_pin_required, Toast.LENGTH_SHORT).show()
                         return
                     }
-                } else {
+                } else if (creds == null) {
                     val pin = binding.etRemotePin.text?.toString()?.trim().orEmpty()
                     if (pin.isEmpty()) {
                         Toast.makeText(this, R.string.broadcaster_cloud_pair_required, Toast.LENGTH_LONG).show()
@@ -473,6 +469,7 @@ class BroadcasterActivity : AppCompatActivity() {
                         return
                     }
                 }
+                if (!ensureCameraPermission()) return
             }
 
             MainActivity.BroadcastMode.BLUETOOTH -> Unit
@@ -480,6 +477,120 @@ class BroadcasterActivity : AppCompatActivity() {
 
         startBroadcastingInternal()
     }
+
+    private fun ensureCameraPermission(): Boolean {
+        val hasCamera = ContextCompat.checkSelfPermission(
+            this,
+            Manifest.permission.CAMERA
+        ) == PackageManager.PERMISSION_GRANTED
+        if (!hasCamera) {
+            cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+            return false
+        }
+        return true
+    }
+
+    private fun startLocalHttpServer(pin: String): LocalHttpStreamServer {
+        localHttpStreamServer?.stop()
+        val server = LocalHttpStreamServer(
+            listener = object : LocalHttpStreamServer.Listener {
+                override fun onViewersChanged(viewerIps: List<String>) {
+                    runOnUiThread {
+                        connectedViewerRows.clear()
+                        viewerIps.forEachIndexed { idx, ip ->
+                            connectedViewerRows.add(
+                                ConnectedViewerRow(
+                                    id = (idx + 1).toLong(),
+                                    name = ip,
+                                    detail = resolveModeShortName()
+                                )
+                            )
+                        }
+                        boundService?.updateViewerCount(viewerIps.size)
+                        renderConnectedDevicesList()
+                    }
+                }
+
+                override fun onCommand(command: LocalHttpStreamServer.Command) {
+                    when (command) {
+                        is LocalHttpStreamServer.Command.Flash -> {
+                            cloudFrameBroadcaster?.setTorchEnabled(command.enabled)
+                        }
+
+                        is LocalHttpStreamServer.Command.Quality -> {
+                            cloudFrameBroadcaster?.applyRemoteQuality(command.preset)
+                        }
+
+                        is LocalHttpStreamServer.Command.Disconnect -> {
+                            runOnUiThread {
+                                if (isBroadcasting) {
+                                    stopBroadcasting()
+                                }
+                            }
+                        }
+                    }
+                }
+
+                override fun onError(message: String) {
+                    runOnUiThread {
+                        binding.tvActiveStreamStats.text = message
+                    }
+                }
+            }
+        )
+        server.start(port = ClosedNetworkTransport.DEFAULT_STREAM_PORT, pin = pin)
+        localHttpStreamServer = server
+        return server
+    }
+
+    private fun buildBroadcasterListener(): CloudFrameBroadcaster.Listener =
+        object : CloudFrameBroadcaster.Listener {
+            override fun onFramePushed(
+                seq: Long,
+                rttMs: Long,
+                flashOn: Boolean,
+                preset: String
+            ) {
+                runOnUiThread {
+                    if (isBroadcasting) {
+                        binding.tvActiveStreamStats.text = getString(
+                            R.string.broadcaster_cloud_live_stats,
+                            seq,
+                            rttMs,
+                            preset.uppercase()
+                        )
+                    }
+                }
+            }
+
+            override fun onRemoteDisconnect() {
+                runOnUiThread {
+                    stopBroadcasting()
+                    Toast.makeText(
+                        this@BroadcasterActivity,
+                        R.string.broadcaster_cloud_remote_stopped,
+                        Toast.LENGTH_LONG
+                    ).show()
+                }
+            }
+
+            override fun onError(message: String, fatal: Boolean) {
+                runOnUiThread {
+                    binding.tvActiveStreamStats.text = message
+                    if (fatal) {
+                        if (isBroadcasting) {
+                            stopBroadcasting()
+                        }
+                        binding.tvCloudPairStatus.text = message
+                        Toast.makeText(
+                            this@BroadcasterActivity,
+                            message,
+                            Toast.LENGTH_LONG
+                        ).show()
+                    }
+                }
+            }
+        }
 
     private fun startBroadcastingInternal() {
         val idleTimeoutMs = preferences.idleSleepSeconds * 1_000L
@@ -492,6 +603,7 @@ class BroadcasterActivity : AppCompatActivity() {
         when (selectedMode) {
             MainActivity.BroadcastMode.CLOSED_NETWORK -> {
                 val pin = binding.etLocalPin.text?.toString()?.trim().orEmpty()
+                val localServer = startLocalHttpServer(pin)
                 val transport = closedNetworkTransport ?: ClosedNetworkTransport(this).also {
                     closedNetworkTransport = it
                 }
@@ -500,69 +612,46 @@ class BroadcasterActivity : AppCompatActivity() {
                     port = ClosedNetworkTransport.DEFAULT_STREAM_PORT,
                     modeLabel = resolveModeLabel()
                 )
+                cloudFrameBroadcaster?.stop()
+                val broadcaster = CloudFrameBroadcaster(
+                    context = applicationContext,
+                    client = cloudClient,
+                    batteryMonitor = batteryTelemetryMonitor,
+                    listener = buildBroadcasterListener()
+                )
+                cloudFrameBroadcaster = broadcaster
+                broadcaster.start(
+                    deviceBearerToken = null,
+                    initialPreset = "hd",
+                    useFrontCamera = useFrontCamera,
+                    localFrameSink = { bytes, bat, chg, temp, flash, mode ->
+                        localServer.publishFrame(bytes, bat, chg, temp, flash, mode)
+                    }
+                )
             }
 
             MainActivity.BroadcastMode.REMOTE -> {
-                val creds = if (preferences.cloudPanelUnlocked) secureTokenStore.load() else null
-                if (creds != null) {
+                val pin = binding.etRemotePin.text?.toString()?.trim().orEmpty()
+                val localServer = if (pin.length >= 4) startLocalHttpServer(pin) else null
+                val cloudToken = if (preferences.cloudPanelUnlocked) secureTokenStore.load()?.token else null
+                if (cloudToken != null || localServer != null) {
                     cloudFrameBroadcaster?.stop()
                     val broadcaster = CloudFrameBroadcaster(
                         context = applicationContext,
                         client = cloudClient,
                         batteryMonitor = batteryTelemetryMonitor,
-                        listener = object : CloudFrameBroadcaster.Listener {
-                            override fun onFramePushed(
-                                seq: Long,
-                                rttMs: Long,
-                                flashOn: Boolean,
-                                preset: String
-                            ) {
-                                runOnUiThread {
-                                    if (isBroadcasting) {
-                                        binding.tvActiveStreamStats.text = getString(
-                                            R.string.broadcaster_cloud_live_stats,
-                                            seq,
-                                            rttMs,
-                                            preset.uppercase()
-                                        )
-                                    }
-                                }
-                            }
-
-                            override fun onRemoteDisconnect() {
-                                runOnUiThread {
-                                    stopBroadcasting()
-                                    Toast.makeText(
-                                        this@BroadcasterActivity,
-                                        R.string.broadcaster_cloud_remote_stopped,
-                                        Toast.LENGTH_LONG
-                                    ).show()
-                                }
-                            }
-
-                            override fun onError(message: String, fatal: Boolean) {
-                                runOnUiThread {
-                                    binding.tvActiveStreamStats.text = message
-                                    if (fatal) {
-                                        if (isBroadcasting) {
-                                            stopBroadcasting()
-                                        }
-                                        binding.tvCloudPairStatus.text = message
-                                        Toast.makeText(
-                                            this@BroadcasterActivity,
-                                            message,
-                                            Toast.LENGTH_LONG
-                                        ).show()
-                                    }
-                                }
-                            }
-                        }
+                        listener = buildBroadcasterListener()
                     )
                     cloudFrameBroadcaster = broadcaster
                     broadcaster.start(
-                        deviceBearerToken = creds.token,
+                        deviceBearerToken = cloudToken,
                         initialPreset = "hd",
-                        useFrontCamera = useFrontCamera
+                        useFrontCamera = useFrontCamera,
+                        localFrameSink = localServer?.let { srv ->
+                            { bytes, bat, chg, temp, flash, mode ->
+                                srv.publishFrame(bytes, bat, chg, temp, flash, mode)
+                            }
+                        }
                     )
                 }
             }
@@ -586,6 +675,8 @@ class BroadcasterActivity : AppCompatActivity() {
     private fun stopBroadcasting() {
         cloudFrameBroadcaster?.stop()
         cloudFrameBroadcaster = null
+        localHttpStreamServer?.stop()
+        localHttpStreamServer = null
         closedNetworkTransport?.unregisterBroadcaster()
         startService(BroadcasterForegroundService.createStopIntent(this))
         isBroadcasting = false
