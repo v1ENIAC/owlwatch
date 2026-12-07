@@ -39,6 +39,7 @@ import tr.net.projecttienediagadv.owlwatch.databinding.ActivityBroadcasterBindin
 import tr.net.projecttienediagadv.owlwatch.media.CloudFrameBroadcaster
 import tr.net.projecttienediagadv.owlwatch.net.ClosedNetworkTransport
 import tr.net.projecttienediagadv.owlwatch.net.CloudPairAndStreamClient
+import tr.net.projecttienediagadv.owlwatch.net.BluetoothRfcommServer
 import tr.net.projecttienediagadv.owlwatch.net.LocalHttpStreamServer
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetry
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetryMonitor
@@ -71,7 +72,9 @@ class BroadcasterActivity : AppCompatActivity() {
 
     private var closedNetworkTransport: ClosedNetworkTransport? = null
     private var localHttpStreamServer: LocalHttpStreamServer? = null
+    private var btRfcommServer: BluetoothRfcommServer? = null
     private var cloudFrameBroadcaster: CloudFrameBroadcaster? = null
+    private var pendingBtAction: (() -> Unit)? = null
     private var selectedMode: MainActivity.BroadcastMode = MainActivity.BroadcastMode.REMOTE
     private var useFrontCamera: Boolean = false
     private var selectedBtDeviceName: String? = null
@@ -90,7 +93,7 @@ class BroadcasterActivity : AppCompatActivity() {
         ActivityResultContracts.RequestPermission()
     ) { granted: Boolean ->
         if (granted) {
-            startBroadcastingInternal()
+            startBroadcasting()
         } else {
             Toast.makeText(
                 this,
@@ -98,6 +101,14 @@ class BroadcasterActivity : AppCompatActivity() {
                 Toast.LENGTH_LONG
             ).show()
         }
+    }
+
+    private val btPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        val action = pendingBtAction
+        pendingBtAction = null
+        action?.invoke()
     }
 
     private val serviceConnection = object : ServiceConnection {
@@ -180,7 +191,7 @@ class BroadcasterActivity : AppCompatActivity() {
         renderModeSelector()
         renderCameraSelector()
         renderCloudPairingState()
-        loadPairedBluetoothDevices()
+        renderSelectedBtTarget()
         renderConnectedDevicesList()
         renderStage()
     }
@@ -189,7 +200,7 @@ class BroadcasterActivity : AppCompatActivity() {
         super.onResume()
         renderCloudPairingState()
         if (selectedMode == MainActivity.BroadcastMode.BLUETOOTH) {
-            loadPairedBluetoothDevices()
+            renderSelectedBtTarget()
         }
     }
 
@@ -217,6 +228,8 @@ class BroadcasterActivity : AppCompatActivity() {
         cloudFrameBroadcaster = null
         localHttpStreamServer?.stop()
         localHttpStreamServer = null
+        btRfcommServer?.stop()
+        btRfcommServer = null
         closedNetworkTransport?.release()
         closedNetworkTransport = null
         uiScope.cancel()
@@ -232,7 +245,7 @@ class BroadcasterActivity : AppCompatActivity() {
         binding.cardModeBt.setOnClickListener {
             selectedMode = MainActivity.BroadcastMode.BLUETOOTH
             renderModeSelector()
-            loadPairedBluetoothDevices()
+            renderSelectedBtTarget()
         }
         binding.cardModeLocal.setOnClickListener {
             selectedMode = MainActivity.BroadcastMode.CLOSED_NETWORK
@@ -252,8 +265,25 @@ class BroadcasterActivity : AppCompatActivity() {
             renderCameraSelector()
         }
 
-        binding.btnAddBtDevice.setOnClickListener {
-            runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+        binding.btnBroadcasterBtPaired.setOnClickListener {
+            runWithBluetoothPermissions(needScan = false) {
+                BluetoothDevicePickerDialog.showPairedDevicesDialog(
+                    context = this,
+                    allowAllOption = true
+                ) { name, _ ->
+                    selectedBtDeviceName = name
+                    renderSelectedBtTarget()
+                }
+            }
+        }
+
+        binding.btnBroadcasterBtPairNew.setOnClickListener {
+            runWithBluetoothPermissions(needScan = true) {
+                BluetoothDevicePickerDialog.showDiscoverAndPairDialog(this) { name, _ ->
+                    selectedBtDeviceName = name
+                    renderSelectedBtTarget()
+                }
+            }
         }
 
         binding.switchPinLocal.setOnCheckedChangeListener { _, isChecked ->
@@ -370,62 +400,33 @@ class BroadcasterActivity : AppCompatActivity() {
         }
     }
 
-    @SuppressLint("MissingPermission")
-    private fun loadPairedBluetoothDevices() {
-        binding.containerBtDevices.removeAllViews()
-
-        val hasBtPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.BLUETOOTH_CONNECT
-            ) == PackageManager.PERMISSION_GRANTED
-
-        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val bonded = if (hasBtPermission) {
-            runCatching { btManager?.adapter?.bondedDevices.orEmpty() }.getOrDefault(emptySet())
+    private fun renderSelectedBtTarget() {
+        val target = selectedBtDeviceName
+        binding.tvBroadcasterSelectedBtDevice.text = if (target.isNullOrBlank()) {
+            getString(R.string.bt_target_all_paired)
         } else {
-            emptySet()
+            getString(R.string.bt_broadcaster_target_format, target)
+        }
+    }
+
+    private fun runWithBluetoothPermissions(needScan: Boolean, action: () -> Unit) {
+        val missing = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (!BluetoothDevicePickerDialog.hasConnectPermission(this)) {
+                missing.add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+            if (needScan && !BluetoothDevicePickerDialog.hasScanPermission(this)) {
+                missing.add(Manifest.permission.BLUETOOTH_SCAN)
+            }
+        } else if (needScan && !BluetoothDevicePickerDialog.hasScanPermission(this)) {
+            missing.add(Manifest.permission.ACCESS_FINE_LOCATION)
         }
 
-        if (bonded.isEmpty()) {
-            binding.tvBtDevicesEmpty.visibility = View.VISIBLE
-            return
-        }
-
-        binding.tvBtDevicesEmpty.visibility = View.GONE
-        val dp = resources.displayMetrics.density
-        bonded.forEach { device ->
-            val name = runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
-                ?: device.address
-            if (selectedBtDeviceName == null) {
-                selectedBtDeviceName = name
-            }
-            val selected = selectedBtDeviceName == name
-            val row = TextView(this).apply {
-                text = if (selected) "●  $name" else "○  $name"
-                textSize = 13f
-                setTextColor(
-                    ContextCompat.getColor(
-                        this@BroadcasterActivity,
-                        if (selected) R.color.owl_amber else R.color.owl_text_primary
-                    )
-                )
-                setBackgroundResource(
-                    if (selected) R.drawable.bg_card_amber_active else R.drawable.bg_input_dark
-                )
-                setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = (8 * dp).toInt()
-                }
-                setOnClickListener {
-                    selectedBtDeviceName = name
-                    loadPairedBluetoothDevices()
-                }
-            }
-            binding.containerBtDevices.addView(row)
+        if (missing.isEmpty()) {
+            action()
+        } else {
+            pendingBtAction = action
+            btPermissionsLauncher.launch(missing.toTypedArray())
         }
     }
 
@@ -530,7 +531,21 @@ class BroadcasterActivity : AppCompatActivity() {
                 if (!ensureCameraPermission()) return
             }
 
-            MainActivity.BroadcastMode.BLUETOOTH -> Unit
+            MainActivity.BroadcastMode.BLUETOOTH -> {
+                if (!ensureCameraPermission()) return
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                    !BluetoothDevicePickerDialog.hasConnectPermission(this)
+                ) {
+                    runWithBluetoothPermissions(needScan = false) {
+                        if (BluetoothDevicePickerDialog.hasConnectPermission(this)) {
+                            startBroadcastingInternal()
+                        } else {
+                            Toast.makeText(this, R.string.bt_permission_needed, Toast.LENGTH_LONG).show()
+                        }
+                    }
+                    return
+                }
+            }
         }
 
         startBroadcastingInternal()
@@ -725,10 +740,76 @@ class BroadcasterActivity : AppCompatActivity() {
             }
 
             MainActivity.BroadcastMode.BLUETOOTH -> {
-                selectedBtDeviceName?.let { target ->
-                    connectedViewerRows.clear()
-                    connectedViewerRows.add(ConnectedViewerRow(System.currentTimeMillis(), target, "Bluetooth"))
+                btRfcommServer?.stop()
+                val btServer = BluetoothRfcommServer(
+                    context = applicationContext,
+                    listener = object : BluetoothRfcommServer.Listener {
+                        override fun onViewersChanged(names: List<String>) {
+                            runOnUiThread {
+                                connectedViewerRows.clear()
+                                names.forEachIndexed { idx, viewerName ->
+                                    connectedViewerRows.add(
+                                        ConnectedViewerRow(
+                                            id = (idx + 1).toLong(),
+                                            name = viewerName,
+                                            detail = "Bluetooth"
+                                        )
+                                    )
+                                }
+                                boundService?.updateViewerCount(names.size)
+                                renderConnectedDevicesList()
+                            }
+                        }
+
+                        override fun onCommand(command: BluetoothRfcommServer.Command) {
+                            when (command) {
+                                is BluetoothRfcommServer.Command.Flash -> {
+                                    cloudFrameBroadcaster?.setTorchEnabled(command.enabled)
+                                }
+
+                                is BluetoothRfcommServer.Command.Quality -> {
+                                    cloudFrameBroadcaster?.applyRemoteQuality(command.preset)
+                                }
+
+                                is BluetoothRfcommServer.Command.Disconnect -> {
+                                    runOnUiThread {
+                                        if (isBroadcasting) stopBroadcasting()
+                                    }
+                                }
+                            }
+                        }
+
+                        override fun onError(message: String) {
+                            runOnUiThread {
+                                binding.tvActiveStreamStats.text = message
+                            }
+                        }
+                    }
+                )
+                val started = btServer.start()
+                if (!started) {
+                    Toast.makeText(this, R.string.bt_adapter_disabled, Toast.LENGTH_LONG).show()
+                    return
                 }
+                btRfcommServer = btServer
+
+                val btPreset = if (preferences.bluetoothProfile == BluetoothQuality.HD_3FPS) "hd" else "sd"
+                cloudFrameBroadcaster?.stop()
+                val broadcaster = CloudFrameBroadcaster(
+                    context = applicationContext,
+                    client = cloudClient,
+                    batteryMonitor = batteryTelemetryMonitor,
+                    listener = buildBroadcasterListener()
+                )
+                cloudFrameBroadcaster = broadcaster
+                broadcaster.start(
+                    deviceBearerToken = null,
+                    initialPreset = btPreset,
+                    useFrontCamera = useFrontCamera,
+                    localFrameSink = { bytes, bat, chg, temp, flash, mode ->
+                        btServer.publishFrame(bytes, bat, chg, temp, flash, mode)
+                    }
+                )
             }
         }
 
@@ -745,6 +826,8 @@ class BroadcasterActivity : AppCompatActivity() {
         cloudFrameBroadcaster = null
         localHttpStreamServer?.stop()
         localHttpStreamServer = null
+        btRfcommServer?.stop()
+        btRfcommServer = null
         closedNetworkTransport?.unregisterBroadcaster()
         startService(BroadcasterForegroundService.createStopIntent(this))
         isBroadcasting = false

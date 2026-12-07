@@ -197,6 +197,28 @@
     <string name="settings_bg_save_failed">Görsel işlenemedi. Lütfen geçerli bir resim dosyası seçin.</string>
     <string name="settings_bg_reset_done">Varsayılan siyah arka plana dönüldü.</string>
 
+    <!-- v0.14.0 Bluetooth Modu Modal UX & RFCOMM -->
+    <string name="bt_btn_paired_devices">Eşli / Bağlı Cihazlar</string>
+    <string name="bt_btn_pair_new">+ Yeni Cihaz Bağla</string>
+    <string name="bt_dialog_paired_title">Eşli / Bağlı Bluetooth Cihazları</string>
+    <string name="bt_dialog_paired_empty">Eşleşmiş Bluetooth cihazı bulunamadı.</string>
+    <string name="bt_dialog_discover_title">Yeni Cihaz Tara &amp; Eşleştir</string>
+    <string name="bt_dialog_discover_scanning">Yakındaki Bluetooth cihazları taranıyor…</string>
+    <string name="bt_dialog_discover_done">Tarama tamamlandı. Eşleştirmek için cihaza dokunun.</string>
+    <string name="bt_dialog_discover_empty">Yakında keşfedilebilir cihaz bulunamadı.</string>
+    <string name="bt_dialog_discover_failed">Bluetooth taraması başlatılamadı. Sistem ayarlarını kullanabilirsiniz.</string>
+    <string name="bt_open_system_settings">Sistem Bluetooth Ayarları</string>
+    <string name="bt_pairing_requested">%1$s ile eşleştirme isteği gönderildi.</string>
+    <string name="bt_permission_needed">Bluetooth erişim/tarama izni gereklidir.</string>
+    <string name="bt_adapter_disabled">Bluetooth kapalı. Lütfen Bluetooth'u açın.</string>
+    <string name="bt_selected_device_none">Seçili cihaz yok</string>
+    <string name="bt_selected_device_format">Seçili cihaz: %1$s</string>
+    <string name="bt_target_all_paired">Tüm eşli cihazlara açık</string>
+    <string name="bt_target_all_paired_desc">Eşleşmiş herhangi bir Owlwatch izleyicisi bağlanabilir</string>
+    <string name="bt_broadcaster_target_format">Hedef izleyici: %1$s</string>
+    <string name="bt_viewer_history_title">Önceden İzlenen Cihazlar</string>
+    <string name="bt_viewer_history_empty">Henüz önceden izlenen Bluetooth cihazı yok. Yukarıdan cihaz seçebilirsiniz.</string>
+
     <!-- v0.12.0 Sabitleme, Geçmiş, Bluetooth + ve Master Şifre -->
     <string name="broadcaster_pin_hint">Şifre yaz</string>
     <string name="broadcaster_pin_lock_local">Şifreyi Sabitle</string>

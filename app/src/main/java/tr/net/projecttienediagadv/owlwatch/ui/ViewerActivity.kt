@@ -17,6 +17,7 @@ import android.view.View
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.content.ContextCompat
 import androidx.core.view.WindowCompat
@@ -180,6 +181,15 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var isHeadphonesTemporarilyMutedByMic: Boolean = false
     private var isFlashEnabled: Boolean = false
     private var isFullscreenImmersive: Boolean = false
+    private var pendingBtAction: (() -> Unit)? = null
+
+    private val btPermissionsLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) {
+        val action = pendingBtAction
+        pendingBtAction = null
+        action?.invoke()
+    }
 
     var commandListener: ControlCommandListener? = null
 
@@ -219,7 +229,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         setupSetupStage()
         setupActiveControlBar()
         renderViewerModeSelector()
-        loadPairedBluetoothDevices()
+        renderSelectedBtBadge()
         renderAllConnectionHistories()
         renderStage()
     }
@@ -227,7 +237,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     override fun onResume() {
         super.onResume()
         if (!isConnectedToStream && selectedMode == MainActivity.BroadcastMode.BLUETOOTH) {
-            loadPairedBluetoothDevices()
+            renderSelectedBtBadge()
         }
     }
 
@@ -299,7 +309,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             selectedMode = MainActivity.BroadcastMode.BLUETOOTH
             closedNetworkTransport?.stopDiscovery()
             renderViewerModeSelector()
-            loadPairedBluetoothDevices()
+            renderSelectedBtBadge()
         }
         binding.cardViewerModeLocal.setOnClickListener {
             selectedMode = MainActivity.BroadcastMode.CLOSED_NETWORK
@@ -312,8 +322,28 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             renderViewerModeSelector()
         }
 
-        binding.btnViewerAddBtDevice.setOnClickListener {
-            runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+        binding.btnViewerBtPaired.setOnClickListener {
+            runWithBluetoothPermissions(needScan = false) {
+                BluetoothDevicePickerDialog.showPairedDevicesDialog(
+                    context = this,
+                    allowAllOption = false
+                ) { name, _ ->
+                    if (!name.isNullOrBlank()) {
+                        selectedBtDeviceName = name
+                        renderSelectedBtBadge()
+                        connectToStream()
+                    }
+                }
+            }
+        }
+
+        binding.btnViewerBtPairNew.setOnClickListener {
+            runWithBluetoothPermissions(needScan = true) {
+                BluetoothDevicePickerDialog.showDiscoverAndPairDialog(this) { name, _ ->
+                    selectedBtDeviceName = name
+                    renderSelectedBtBadge()
+                }
+            }
         }
 
         binding.btnPasteIp.setOnClickListener {
@@ -363,62 +393,33 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             if (selectedMode == MainActivity.BroadcastMode.REMOTE) View.VISIBLE else View.GONE
     }
 
-    @SuppressLint("MissingPermission")
-    private fun loadPairedBluetoothDevices() {
-        binding.containerViewerBtDevices.removeAllViews()
-
-        val hasBtPermission = Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
-            ContextCompat.checkSelfPermission(
-                this,
-                Manifest.permission.BLUETOOTH_CONNECT
-            ) == PackageManager.PERMISSION_GRANTED
-
-        val btManager = getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
-        val bonded = if (hasBtPermission) {
-            runCatching { btManager?.adapter?.bondedDevices.orEmpty() }.getOrDefault(emptySet())
+    private fun renderSelectedBtBadge() {
+        val name = selectedBtDeviceName
+        binding.tvViewerSelectedBtDevice.text = if (name.isNullOrBlank()) {
+            getString(R.string.bt_selected_device_none)
         } else {
-            emptySet()
+            getString(R.string.bt_selected_device_format, name)
+        }
+    }
+
+    private fun runWithBluetoothPermissions(needScan: Boolean, action: () -> Unit) {
+        val missing = mutableListOf<String>()
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            if (!BluetoothDevicePickerDialog.hasConnectPermission(this)) {
+                missing.add(Manifest.permission.BLUETOOTH_CONNECT)
+            }
+            if (needScan && !BluetoothDevicePickerDialog.hasScanPermission(this)) {
+                missing.add(Manifest.permission.BLUETOOTH_SCAN)
+            }
+        } else if (needScan && !BluetoothDevicePickerDialog.hasScanPermission(this)) {
+            missing.add(Manifest.permission.ACCESS_FINE_LOCATION)
         }
 
-        if (bonded.isEmpty()) {
-            binding.tvViewerBtEmpty.visibility = View.VISIBLE
-            return
-        }
-
-        binding.tvViewerBtEmpty.visibility = View.GONE
-        val dp = resources.displayMetrics.density
-        bonded.forEach { device ->
-            val name = runCatching { device.name }.getOrNull()?.takeIf { it.isNotBlank() }
-                ?: device.address
-            if (selectedBtDeviceName == null) {
-                selectedBtDeviceName = name
-            }
-            val selected = selectedBtDeviceName == name
-            val row = TextView(this).apply {
-                text = if (selected) "●  $name" else "○  $name"
-                textSize = 13f
-                setTextColor(
-                    ContextCompat.getColor(
-                        this@ViewerActivity,
-                        if (selected) R.color.owl_emerald else R.color.owl_text_primary
-                    )
-                )
-                setBackgroundResource(
-                    if (selected) R.drawable.bg_card_emerald_active else R.drawable.bg_input_dark
-                )
-                setPadding((14 * dp).toInt(), (12 * dp).toInt(), (14 * dp).toInt(), (12 * dp).toInt())
-                layoutParams = LinearLayout.LayoutParams(
-                    LinearLayout.LayoutParams.MATCH_PARENT,
-                    LinearLayout.LayoutParams.WRAP_CONTENT
-                ).apply {
-                    bottomMargin = (8 * dp).toInt()
-                }
-                setOnClickListener {
-                    selectedBtDeviceName = name
-                    loadPairedBluetoothDevices()
-                }
-            }
-            binding.containerViewerBtDevices.addView(row)
+        if (missing.isEmpty()) {
+            action()
+        } else {
+            pendingBtAction = action
+            btPermissionsLauncher.launch(missing.toTypedArray())
         }
     }
 
@@ -559,12 +560,17 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     ) {
         val items = preferences.getConnectionHistory(modeKey)
         container.removeAllViews()
-        if (items.isEmpty()) {
-            sectionView.visibility = View.GONE
-            return
+        if (modeKey == OwlwatchPreferences.HISTORY_MODE_BLUETOOTH) {
+            sectionView.visibility = View.VISIBLE
+            binding.tvViewerBtHistoryEmpty.visibility = if (items.isEmpty()) View.VISIBLE else View.GONE
+            if (items.isEmpty()) return
+        } else {
+            if (items.isEmpty()) {
+                sectionView.visibility = View.GONE
+                return
+            }
+            sectionView.visibility = View.VISIBLE
         }
-
-        sectionView.visibility = View.VISIBLE
         val dp = resources.displayMetrics.density
         items.forEach { entry ->
             val row = LinearLayout(this).apply {
@@ -614,7 +620,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             OwlwatchPreferences.HISTORY_MODE_BLUETOOTH -> {
                 val alreadySelected = selectedBtDeviceName == entry.target
                 selectedBtDeviceName = entry.target
-                loadPairedBluetoothDevices()
+                renderSelectedBtBadge()
                 if (alreadySelected) {
                     connectToStream()
                 }

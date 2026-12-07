@@ -254,7 +254,7 @@
                     android:orientation="vertical"
                     android:padding="16dp">
 
-                    <!-- 1. Bluetooth Modu Ayarları -->
+                    <!-- 1. Bluetooth Modu (Modal Butonlar + Hedef Durumu) -->
                     <LinearLayout
                         android:id="@+id/layoutConfigBluetooth"
                         android:layout_width="match_parent"
@@ -265,49 +265,46 @@
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
                             android:orientation="horizontal">
 
-                            <TextView
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnBroadcasterBtPaired"
+                                style="?attr/materialButtonOutlinedStyle"
                                 android:layout_width="0dp"
-                                android:layout_height="wrap_content"
+                                android:layout_height="48dp"
                                 android:layout_weight="1"
-                                android:text="@string/broadcaster_bt_devices_title"
+                                android:text="@string/bt_btn_paired_devices"
                                 android:textColor="@color/owl_text_primary"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
+                                android:textSize="11sp"
+                                app:cornerRadius="14dp"
+                                app:strokeColor="@color/owl_border_dark" />
 
-                            <TextView
-                                android:id="@+id/btnAddBtDevice"
-                                android:layout_width="34dp"
-                                android:layout_height="34dp"
-                                android:background="@drawable/bg_card_amber_active"
-                                android:clickable="true"
-                                android:contentDescription="@string/action_bluetooth_add_desc"
-                                android:focusable="true"
-                                android:gravity="center"
-                                android:text="@string/action_bluetooth_add"
-                                android:textColor="@color/owl_amber"
-                                android:textSize="18sp"
-                                android:textStyle="bold" />
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnBroadcasterBtPairNew"
+                                android:layout_width="0dp"
+                                android:layout_height="48dp"
+                                android:layout_marginStart="8dp"
+                                android:layout_weight="1"
+                                android:text="@string/bt_btn_pair_new"
+                                android:textColor="@color/owl_text_on_accent"
+                                android:textSize="11sp"
+                                android:textStyle="bold"
+                                app:backgroundTint="@color/owl_amber"
+                                app:cornerRadius="14dp" />
                         </LinearLayout>
 
-                        <LinearLayout
-                            android:id="@+id/containerBtDevices"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:orientation="vertical" />
-
                         <TextView
-                            android:id="@+id/tvBtDevicesEmpty"
+                            android:id="@+id/tvBroadcasterSelectedBtDevice"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:text="@string/broadcaster_bt_devices_empty"
-                            android:textColor="@color/owl_text_secondary"
+                            android:layout_marginTop="12dp"
+                            android:background="@drawable/bg_input_dark"
+                            android:paddingHorizontal="12dp"
+                            android:paddingVertical="10dp"
+                            android:text="@string/bt_target_all_paired"
+                            android:textColor="@color/owl_amber"
                             android:textSize="12sp"
-                            android:visibility="gone" />
+                            android:textStyle="bold" />
                     </LinearLayout>
 
                     <!-- 2. Kapalı Devre Modu Ayarları -->

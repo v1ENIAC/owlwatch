@@ -205,7 +205,7 @@
                     android:orientation="vertical"
                     android:padding="16dp">
 
-                    <!-- 1. Bluetooth Cihaz Seçimi -->
+                    <!-- 1. Bluetooth Modu (Modal Butonlar + Önceden İzlenen Cihazlar) -->
                     <LinearLayout
                         android:id="@+id/layoutViewerConfigBt"
                         android:layout_width="match_parent"
@@ -216,62 +216,58 @@
                         <LinearLayout
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:gravity="center_vertical"
                             android:orientation="horizontal">
 
-                            <TextView
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnViewerBtPaired"
+                                style="?attr/materialButtonOutlinedStyle"
                                 android:layout_width="0dp"
-                                android:layout_height="wrap_content"
+                                android:layout_height="48dp"
                                 android:layout_weight="1"
-                                android:text="@string/viewer_bt_devices_title"
+                                android:text="@string/bt_btn_paired_devices"
                                 android:textColor="@color/owl_text_primary"
-                                android:textSize="13sp"
-                                android:textStyle="bold" />
+                                android:textSize="11sp"
+                                app:cornerRadius="14dp"
+                                app:strokeColor="@color/owl_border_dark" />
 
-                            <TextView
-                                android:id="@+id/btnViewerAddBtDevice"
-                                android:layout_width="34dp"
-                                android:layout_height="34dp"
-                                android:background="@drawable/bg_card_emerald_active"
-                                android:clickable="true"
-                                android:contentDescription="@string/action_bluetooth_add_desc"
-                                android:focusable="true"
-                                android:gravity="center"
-                                android:text="@string/action_bluetooth_add"
-                                android:textColor="@color/owl_emerald"
-                                android:textSize="18sp"
-                                android:textStyle="bold" />
+                            <com.google.android.material.button.MaterialButton
+                                android:id="@+id/btnViewerBtPairNew"
+                                android:layout_width="0dp"
+                                android:layout_height="48dp"
+                                android:layout_marginStart="8dp"
+                                android:layout_weight="1"
+                                android:text="@string/bt_btn_pair_new"
+                                android:textColor="@color/owl_text_on_accent"
+                                android:textSize="11sp"
+                                android:textStyle="bold"
+                                app:backgroundTint="@color/owl_emerald"
+                                app:cornerRadius="14dp" />
                         </LinearLayout>
 
-                        <LinearLayout
-                            android:id="@+id/containerViewerBtDevices"
-                            android:layout_width="match_parent"
-                            android:layout_height="wrap_content"
-                            android:layout_marginTop="10dp"
-                            android:orientation="vertical" />
-
                         <TextView
-                            android:id="@+id/tvViewerBtEmpty"
+                            android:id="@+id/tvViewerSelectedBtDevice"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:layout_marginTop="8dp"
-                            android:text="@string/viewer_bt_devices_empty"
-                            android:textColor="@color/owl_text_secondary"
+                            android:layout_marginTop="12dp"
+                            android:background="@drawable/bg_input_dark"
+                            android:paddingHorizontal="12dp"
+                            android:paddingVertical="10dp"
+                            android:text="@string/bt_selected_device_none"
+                            android:textColor="@color/owl_emerald"
                             android:textSize="12sp"
-                            android:visibility="gone" />
+                            android:textStyle="bold" />
 
                         <LinearLayout
                             android:id="@+id/layoutHistoryBt"
                             android:layout_width="match_parent"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="14dp"
-                            android:orientation="vertical"
-                            android:visibility="gone">
+                            android:orientation="vertical">
 
                             <TextView
                                 android:layout_width="wrap_content"
                                 android:layout_height="wrap_content"
-                                android:text="@string/viewer_history_title"
+                                android:text="@string/bt_viewer_history_title"
                                 android:textColor="@color/owl_text_secondary"
                                 android:textSize="11sp"
                                 android:textStyle="bold" />
@@ -282,6 +278,16 @@
                                 android:layout_height="wrap_content"
                                 android:layout_marginTop="8dp"
                                 android:orientation="vertical" />
+
+                            <TextView
+                                android:id="@+id/tvViewerBtHistoryEmpty"
+                                android:layout_width="match_parent"
+                                android:layout_height="wrap_content"
+                                android:layout_marginTop="4dp"
+                                android:text="@string/bt_viewer_history_empty"
+                                android:textColor="@color/owl_text_secondary"
+                                android:textSize="12sp"
+                                android:visibility="gone" />
                         </LinearLayout>
                     </LinearLayout>
 
