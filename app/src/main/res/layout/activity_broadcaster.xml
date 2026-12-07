@@ -262,13 +262,35 @@
                         android:orientation="vertical"
                         android:visibility="gone">
 
-                        <TextView
-                            android:layout_width="wrap_content"
+                        <LinearLayout
+                            android:layout_width="match_parent"
                             android:layout_height="wrap_content"
-                            android:text="@string/broadcaster_bt_devices_title"
-                            android:textColor="@color/owl_text_primary"
-                            android:textSize="13sp"
-                            android:textStyle="bold" />
+                            android:gravity="center_vertical"
+                            android:orientation="horizontal">
+
+                            <TextView
+                                android:layout_width="0dp"
+                                android:layout_height="wrap_content"
+                                android:layout_weight="1"
+                                android:text="@string/broadcaster_bt_devices_title"
+                                android:textColor="@color/owl_text_primary"
+                                android:textSize="13sp"
+                                android:textStyle="bold" />
+
+                            <TextView
+                                android:id="@+id/btnAddBtDevice"
+                                android:layout_width="34dp"
+                                android:layout_height="34dp"
+                                android:background="@drawable/bg_card_amber_active"
+                                android:clickable="true"
+                                android:contentDescription="@string/action_bluetooth_add_desc"
+                                android:focusable="true"
+                                android:gravity="center"
+                                android:text="@string/action_bluetooth_add"
+                                android:textColor="@color/owl_amber"
+                                android:textSize="18sp"
+                                android:textStyle="bold" />
+                        </LinearLayout>
 
                         <LinearLayout
                             android:id="@+id/containerBtDevices"
@@ -319,7 +341,7 @@
                             android:layout_marginTop="12dp"
                             android:background="@drawable/bg_input_dark"
                             android:gravity="center"
-                            android:hint="@string/viewer_pin_hint"
+                            android:hint="@string/broadcaster_pin_hint"
                             android:importantForAutofill="no"
                             android:inputType="numberPassword"
                             android:letterSpacing="0.3"
@@ -329,6 +351,15 @@
                             android:textColorHint="@color/owl_text_secondary"
                             android:textSize="18sp"
                             android:textStyle="bold" />
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/switchPinLocal"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:text="@string/broadcaster_pin_lock_local"
+                            android:textColor="@color/owl_text_primary"
+                            android:textSize="13sp" />
                     </LinearLayout>
 
                     <!-- 3. Uzaktan Bağlantı + TieneDiaga Panel Eşleştirme -->
@@ -361,7 +392,7 @@
                             android:layout_marginTop="10dp"
                             android:background="@drawable/bg_input_dark"
                             android:gravity="center"
-                            android:hint="@string/viewer_pin_hint"
+                            android:hint="@string/broadcaster_pin_hint"
                             android:importantForAutofill="no"
                             android:inputType="numberPassword"
                             android:letterSpacing="0.3"
@@ -418,7 +449,7 @@
                             android:gravity="center"
                             android:paddingHorizontal="14dp"
                             android:paddingVertical="12dp"
-                            android:text="192.168.1.1:41890"
+                            android:text=""
                             android:textColor="@color/owl_emerald"
                             android:textSize="13sp"
                             android:textStyle="bold" />
@@ -450,6 +481,15 @@
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
                         </LinearLayout>
+
+                        <com.google.android.material.materialswitch.MaterialSwitch
+                            android:id="@+id/switchPinRemote"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:layout_marginTop="10dp"
+                            android:text="@string/broadcaster_pin_lock_remote"
+                            android:textColor="@color/owl_text_primary"
+                            android:textSize="13sp" />
 
                         <!-- TieneDiaga Panel Eşleştirme (Varsayılan Gizli; 20 Dokunuşla Açılır) -->
                         <LinearLayout

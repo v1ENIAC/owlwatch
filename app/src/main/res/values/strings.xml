@@ -68,9 +68,9 @@
     <string name="viewer_local_scanning">Yerel ağda aktif yayın aranıyor…</string>
     <string name="viewer_local_found">Ağda aktif yayın bulundu (%1$s)</string>
     <string name="viewer_pin_label">Yayın PIN Kodu</string>
-    <string name="viewer_pin_hint">PIN kodunu girin (4–6 hane)</string>
+    <string name="viewer_pin_hint">Şifreyi gir</string>
     <string name="viewer_ip_label">Yayıncı IP:Port Adresi</string>
-    <string name="viewer_ip_hint">Örn: 192.168.1.42:41890</string>
+    <string name="viewer_ip_hint">IP:Port gir</string>
     <string name="viewer_pin_required">Lütfen en az 4 haneli geçerli PIN kodunu girin.</string>
     <string name="viewer_ip_required">Lütfen yayıncı IP:Port adresini girin veya yapıştırın.</string>
     <string name="viewer_bt_required">Lütfen eşleşmiş bir Bluetooth cihazı seçin.</string>
@@ -135,7 +135,7 @@
 
     <!-- TieneDiaga Panel Eşleştirme -->
     <string name="broadcaster_cloud_pair_title">TieneDiaga Panel Eşleştirme</string>
-    <string name="broadcaster_cloud_pair_hint">6 haneli Pair Kodu</string>
+    <string name="broadcaster_cloud_pair_hint">6 haneli kodu gir</string>
     <string name="broadcaster_cloud_btn_pair">Eşleştir</string>
     <string name="broadcaster_cloud_btn_unpair">Eşleşmeyi Kaldır</string>
     <string name="broadcaster_cloud_status_unpaired">Cihaz bağlı değil • /uyeler/owlwatch/ panelinden 6 haneli kod üretin.</string>
@@ -196,6 +196,19 @@
     <string name="settings_bg_saved">Özel arka plan görseli kaydedildi.</string>
     <string name="settings_bg_save_failed">Görsel işlenemedi. Lütfen geçerli bir resim dosyası seçin.</string>
     <string name="settings_bg_reset_done">Varsayılan siyah arka plana dönüldü.</string>
+
+    <!-- v0.12.0 Sabitleme, Geçmiş, Bluetooth + ve Master Şifre -->
+    <string name="broadcaster_pin_hint">Şifre yaz</string>
+    <string name="broadcaster_pin_lock_local">Şifreyi Sabitle</string>
+    <string name="broadcaster_pin_lock_remote">IP ve Şifreyi Sabitle</string>
+    <string name="action_bluetooth_add">+</string>
+    <string name="action_bluetooth_add_desc">Yeni Bluetooth Cihazı Eşleştir</string>
+    <string name="viewer_history_title">Bağlantı Geçmişi</string>
+    <string name="viewer_history_remove_desc">Geçmişten Sil</string>
+    <string name="settings_master_password_title">Gelişmiş Panel Kilidi</string>
+    <string name="settings_master_password_hint">Master şifre gir</string>
+    <string name="settings_master_password_confirm">Doğrula</string>
+    <string name="settings_master_password_invalid">Hatalı master şifre.</string>
 
     <!-- Ayarlar: Uygulama Bilgisi & Gizli Panel Kilidi -->
     <string name="settings_section_about">Uygulama Bilgisi</string>

@@ -10,6 +10,8 @@ import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.os.Build
 import android.os.Bundle
+import android.provider.Settings
+import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.View
 import android.widget.LinearLayout
@@ -23,6 +25,7 @@ import androidx.core.view.WindowInsetsControllerCompat
 import androidx.core.widget.ImageViewCompat
 import tr.net.projecttienediagadv.owlwatch.R
 import tr.net.projecttienediagadv.owlwatch.data.BluetoothQuality
+import tr.net.projecttienediagadv.owlwatch.data.ConnectionHistoryEntry
 import tr.net.projecttienediagadv.owlwatch.data.OwlwatchPreferences
 import tr.net.projecttienediagadv.owlwatch.databinding.ActivityViewerBinding
 import tr.net.projecttienediagadv.owlwatch.net.ClosedNetworkTransport
@@ -217,7 +220,15 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         setupActiveControlBar()
         renderViewerModeSelector()
         loadPairedBluetoothDevices()
+        renderAllConnectionHistories()
         renderStage()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        if (!isConnectedToStream && selectedMode == MainActivity.BroadcastMode.BLUETOOTH) {
+            loadPairedBluetoothDevices()
+        }
     }
 
     override fun onStart() {
@@ -299,6 +310,10 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             selectedMode = MainActivity.BroadcastMode.REMOTE
             closedNetworkTransport?.stopDiscovery()
             renderViewerModeSelector()
+        }
+
+        binding.btnViewerAddBtDevice.setOnClickListener {
+            runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
         }
 
         binding.btnPasteIp.setOnClickListener {
@@ -468,6 +483,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
         }
 
+        recordSuccessfulConnectionHistory()
         closedNetworkTransport?.stopDiscovery()
         isConnectedToStream = true
         isMicActive = false
@@ -480,6 +496,148 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         configureActiveViewerHeader()
         renderAudioAndControlStates()
         renderStage()
+    }
+
+    private fun recordSuccessfulConnectionHistory() {
+        when (selectedMode) {
+            MainActivity.BroadcastMode.BLUETOOTH -> {
+                val devName = selectedBtDeviceName?.trim().orEmpty()
+                if (devName.isNotEmpty()) {
+                    preferences.addConnectionHistory(
+                        OwlwatchPreferences.HISTORY_MODE_BLUETOOTH,
+                        ConnectionHistoryEntry(label = devName, target = devName)
+                    )
+                }
+            }
+
+            MainActivity.BroadcastMode.CLOSED_NETWORK -> {
+                val pin = binding.etViewerLocalPin.text?.toString()?.trim().orEmpty()
+                val target = discoveredLocalDevice?.let { "${it.hostAddress}:${it.port}" } ?: "Kapalı Devre"
+                val label = discoveredLocalDevice?.name ?: target
+                preferences.addConnectionHistory(
+                    OwlwatchPreferences.HISTORY_MODE_LAN,
+                    ConnectionHistoryEntry(label = label, target = target, pin = pin)
+                )
+            }
+
+            MainActivity.BroadcastMode.REMOTE -> {
+                val ip = binding.etViewerRemoteIp.text?.toString()?.trim().orEmpty()
+                val pin = binding.etViewerRemotePin.text?.toString()?.trim().orEmpty()
+                if (ip.isNotEmpty()) {
+                    preferences.addConnectionHistory(
+                        OwlwatchPreferences.HISTORY_MODE_REMOTE,
+                        ConnectionHistoryEntry(label = ip, target = ip, pin = pin)
+                    )
+                }
+            }
+        }
+        renderAllConnectionHistories()
+    }
+
+    private fun renderAllConnectionHistories() {
+        renderHistoryForMode(
+            modeKey = OwlwatchPreferences.HISTORY_MODE_BLUETOOTH,
+            sectionView = binding.layoutHistoryBt,
+            container = binding.containerHistoryBt
+        )
+        renderHistoryForMode(
+            modeKey = OwlwatchPreferences.HISTORY_MODE_LAN,
+            sectionView = binding.layoutHistoryLocal,
+            container = binding.containerHistoryLocal
+        )
+        renderHistoryForMode(
+            modeKey = OwlwatchPreferences.HISTORY_MODE_REMOTE,
+            sectionView = binding.layoutHistoryRemote,
+            container = binding.containerHistoryRemote
+        )
+    }
+
+    private fun renderHistoryForMode(
+        modeKey: String,
+        sectionView: View,
+        container: LinearLayout
+    ) {
+        val items = preferences.getConnectionHistory(modeKey)
+        container.removeAllViews()
+        if (items.isEmpty()) {
+            sectionView.visibility = View.GONE
+            return
+        }
+
+        sectionView.visibility = View.VISIBLE
+        val dp = resources.displayMetrics.density
+        items.forEach { entry ->
+            val row = LinearLayout(this).apply {
+                orientation = LinearLayout.HORIZONTAL
+                gravity = Gravity.CENTER_VERTICAL
+                setBackgroundResource(R.drawable.bg_input_dark)
+                setPadding((12 * dp).toInt(), (9 * dp).toInt(), (6 * dp).toInt(), (9 * dp).toInt())
+                layoutParams = LinearLayout.LayoutParams(
+                    LinearLayout.LayoutParams.MATCH_PARENT,
+                    LinearLayout.LayoutParams.WRAP_CONTENT
+                ).apply {
+                    bottomMargin = (6 * dp).toInt()
+                }
+            }
+
+            val labelView = TextView(this).apply {
+                text = if (entry.label == entry.target) entry.label else "${entry.label} • ${entry.target}"
+                textSize = 12f
+                setTextColor(ContextCompat.getColor(this@ViewerActivity, R.color.owl_text_primary))
+                layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+                setOnClickListener {
+                    applyHistoryEntry(modeKey, entry)
+                }
+            }
+
+            val removeView = TextView(this).apply {
+                text = "×"
+                textSize = 16f
+                gravity = Gravity.CENTER
+                contentDescription = getString(R.string.viewer_history_remove_desc)
+                setTextColor(ContextCompat.getColor(this@ViewerActivity, R.color.owl_text_secondary))
+                setPadding((10 * dp).toInt(), (2 * dp).toInt(), (10 * dp).toInt(), (2 * dp).toInt())
+                setOnClickListener {
+                    preferences.removeConnectionHistory(modeKey, entry)
+                    renderHistoryForMode(modeKey, sectionView, container)
+                }
+            }
+
+            row.addView(labelView)
+            row.addView(removeView)
+            container.addView(row)
+        }
+    }
+
+    private fun applyHistoryEntry(modeKey: String, entry: ConnectionHistoryEntry) {
+        when (modeKey) {
+            OwlwatchPreferences.HISTORY_MODE_BLUETOOTH -> {
+                val alreadySelected = selectedBtDeviceName == entry.target
+                selectedBtDeviceName = entry.target
+                loadPairedBluetoothDevices()
+                if (alreadySelected) {
+                    connectToStream()
+                }
+            }
+
+            OwlwatchPreferences.HISTORY_MODE_LAN -> {
+                val currentPin = binding.etViewerLocalPin.text?.toString()?.trim().orEmpty()
+                binding.etViewerLocalPin.setText(entry.pin)
+                if (entry.pin.length >= 4 && currentPin == entry.pin) {
+                    connectToStream()
+                }
+            }
+
+            OwlwatchPreferences.HISTORY_MODE_REMOTE -> {
+                val currentIp = binding.etViewerRemoteIp.text?.toString()?.trim().orEmpty()
+                val currentPin = binding.etViewerRemotePin.text?.toString()?.trim().orEmpty()
+                binding.etViewerRemoteIp.setText(entry.target)
+                binding.etViewerRemotePin.setText(entry.pin)
+                if (currentIp == entry.target && currentPin == entry.pin && entry.pin.length >= 4) {
+                    connectToStream()
+                }
+            }
+        }
     }
 
     private fun configureActiveViewerHeader() {

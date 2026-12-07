@@ -14,6 +14,7 @@ import android.content.res.ColorStateList
 import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
+import android.provider.Settings
 import android.view.Gravity
 import android.view.View
 import android.widget.ImageButton
@@ -147,12 +148,26 @@ class BroadcasterActivity : AppCompatActivity() {
         secureTokenStore = SecureTokenStore(this)
         selectedMode = parseModeExtra(intent.getStringExtra(EXTRA_BROADCAST_MODE))
 
-        remoteEndpoint = resolveLocalIpEndpoint()
+        remoteEndpoint = if (preferences.pinRemoteLocked) {
+            preferences.pinnedRemoteEndpoint ?: resolveLocalIpEndpoint()
+        } else {
+            resolveLocalIpEndpoint()
+        }
         binding.tvRemoteIp.text = remoteEndpoint
 
-        val defaultPin = String.format(java.util.Locale.US, "%04d", secureRandom.nextInt(10_000))
-        binding.etLocalPin.setText(defaultPin)
-        binding.etRemotePin.setText(defaultPin)
+        binding.switchPinLocal.isChecked = preferences.pinLocalLocked
+        if (preferences.pinLocalLocked) {
+            binding.etLocalPin.setText(preferences.pinnedLocalPin.orEmpty())
+        } else {
+            binding.etLocalPin.setText("")
+        }
+
+        binding.switchPinRemote.isChecked = preferences.pinRemoteLocked
+        if (preferences.pinRemoteLocked) {
+            binding.etRemotePin.setText(preferences.pinnedRemotePin.orEmpty())
+        } else {
+            binding.etRemotePin.setText("")
+        }
 
         setupUi()
         renderModeSelector()
@@ -166,6 +181,9 @@ class BroadcasterActivity : AppCompatActivity() {
     override fun onResume() {
         super.onResume()
         renderCloudPairingState()
+        if (selectedMode == MainActivity.BroadcastMode.BLUETOOTH) {
+            loadPairedBluetoothDevices()
+        }
     }
 
     override fun onStart() {
@@ -227,9 +245,36 @@ class BroadcasterActivity : AppCompatActivity() {
             renderCameraSelector()
         }
 
+        binding.btnAddBtDevice.setOnClickListener {
+            runCatching { startActivity(Intent(Settings.ACTION_BLUETOOTH_SETTINGS)) }
+        }
+
+        binding.switchPinLocal.setOnCheckedChangeListener { _, isChecked ->
+            preferences.pinLocalLocked = isChecked
+            preferences.pinnedLocalPin = if (isChecked) {
+                binding.etLocalPin.text?.toString()?.trim()
+            } else {
+                null
+            }
+        }
+
+        binding.switchPinRemote.setOnCheckedChangeListener { _, isChecked ->
+            preferences.pinRemoteLocked = isChecked
+            if (isChecked) {
+                preferences.pinnedRemotePin = binding.etRemotePin.text?.toString()?.trim()
+                preferences.pinnedRemoteEndpoint = remoteEndpoint
+            } else {
+                preferences.pinnedRemotePin = null
+                preferences.pinnedRemoteEndpoint = null
+            }
+        }
+
         binding.btnRefreshRemoteIp.setOnClickListener {
             remoteEndpoint = resolveLocalIpEndpoint()
             binding.tvRemoteIp.text = remoteEndpoint
+            if (preferences.pinRemoteLocked) {
+                preferences.pinnedRemoteEndpoint = remoteEndpoint
+            }
         }
 
         binding.btnShareRemoteIp.setOnClickListener {
@@ -603,6 +648,9 @@ class BroadcasterActivity : AppCompatActivity() {
         when (selectedMode) {
             MainActivity.BroadcastMode.CLOSED_NETWORK -> {
                 val pin = binding.etLocalPin.text?.toString()?.trim().orEmpty()
+                if (preferences.pinLocalLocked) {
+                    preferences.pinnedLocalPin = pin
+                }
                 val localServer = startLocalHttpServer(pin)
                 val transport = closedNetworkTransport ?: ClosedNetworkTransport(this).also {
                     closedNetworkTransport = it
@@ -632,6 +680,10 @@ class BroadcasterActivity : AppCompatActivity() {
 
             MainActivity.BroadcastMode.REMOTE -> {
                 val pin = binding.etRemotePin.text?.toString()?.trim().orEmpty()
+                if (preferences.pinRemoteLocked) {
+                    preferences.pinnedRemotePin = pin
+                    preferences.pinnedRemoteEndpoint = remoteEndpoint
+                }
                 val localServer = if (pin.length >= 4) startLocalHttpServer(pin) else null
                 val cloudToken = if (preferences.cloudPanelUnlocked) secureTokenStore.load()?.token else null
                 if (cloudToken != null || localServer != null) {

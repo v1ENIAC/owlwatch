@@ -2,8 +2,14 @@ package tr.net.projecttienediagadv.owlwatch.ui
 
 import android.net.Uri
 import android.os.Bundle
+import android.text.InputType
 import android.view.View
+import android.widget.EditText
+import android.widget.FrameLayout
 import android.widget.Toast
+import com.google.android.material.dialog.MaterialAlertDialogBuilder
+import java.nio.charset.StandardCharsets
+import java.security.MessageDigest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.core.view.WindowCompat
@@ -342,15 +348,57 @@ class SettingsActivity : AppCompatActivity() {
             }
 
             else -> {
-                preferences.cloudPanelUnlocked = true
                 secretTapCount = 0
-                refreshAboutSection()
-                showSecretToast(
-                    getString(R.string.settings_cloud_panel_unlocked),
-                    Toast.LENGTH_LONG
-                )
+                activeSecretToast?.cancel()
+                showMasterPasswordDialog()
             }
         }
+    }
+
+    private fun showMasterPasswordDialog() {
+        val dp = resources.displayMetrics.density
+        val input = EditText(this).apply {
+            inputType = InputType.TYPE_CLASS_TEXT or InputType.TYPE_TEXT_VARIATION_PASSWORD
+            hint = getString(R.string.settings_master_password_hint)
+            setSingleLine(true)
+        }
+        val container = FrameLayout(this).apply {
+            setPadding((20 * dp).toInt(), (10 * dp).toInt(), (20 * dp).toInt(), 0)
+            addView(input)
+        }
+
+        MaterialAlertDialogBuilder(this)
+            .setTitle(R.string.settings_master_password_title)
+            .setView(container)
+            .setPositiveButton(R.string.settings_master_password_confirm) { _, _ ->
+                val entered = input.text?.toString()?.trim().orEmpty()
+                if (verifyMasterPassword(entered)) {
+                    preferences.cloudPanelUnlocked = true
+                    refreshAboutSection()
+                    showSecretToast(
+                        getString(R.string.settings_cloud_panel_unlocked),
+                        Toast.LENGTH_LONG
+                    )
+                } else {
+                    showSecretToast(
+                        getString(R.string.settings_master_password_invalid),
+                        Toast.LENGTH_SHORT
+                    )
+                }
+            }
+            .setNegativeButton(R.string.action_cancel, null)
+            .show()
+    }
+
+    private fun verifyMasterPassword(candidate: String): Boolean {
+        if (candidate.isEmpty()) return false
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(candidate.toByteArray(StandardCharsets.UTF_8))
+        val hex = digest.joinToString("") { b -> "%02x".format(b) }
+        return MessageDigest.isEqual(
+            hex.toByteArray(StandardCharsets.US_ASCII),
+            MASTER_PASSWORD_SHA256_HEX.toByteArray(StandardCharsets.US_ASCII)
+        )
     }
 
     private fun showSecretToast(message: String, duration: Int) {
@@ -361,9 +409,11 @@ class SettingsActivity : AppCompatActivity() {
     }
 
     companion object {
-        private const val SECRET_TAP_TARGET = 20
+        private const val SECRET_TAP_TARGET = 30
         private const val SECRET_TAP_COUNTDOWN_START = 5
-        private const val SECRET_TAP_RESET_WINDOW_MS = 3_000L
+        private const val SECRET_TAP_RESET_WINDOW_MS = 2_500L
+        private const val MASTER_PASSWORD_SHA256_HEX =
+            "63b0605b31cfec97ac7eb1526025fad8db81183549ac0d79a36cfdda88a6e3b2"
     }
 
     private fun setupUpdateSection() {
