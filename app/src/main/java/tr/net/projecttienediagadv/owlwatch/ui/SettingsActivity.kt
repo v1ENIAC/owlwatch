@@ -36,6 +36,9 @@ class SettingsActivity : AppCompatActivity() {
     private val otaUpdateManager = OtaUpdateManager()
     private val uiScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
     private var detectedOem: OemFamily = OemFamily.OTHER
+    private var secretTapCount: Int = 0
+    private var lastSecretTapMs: Long = 0L
+    private var activeSecretToast: Toast? = null
 
     private val pickBackgroundLauncher = registerForActivityResult(
         ActivityResultContracts.OpenDocument()
@@ -76,6 +79,7 @@ class SettingsActivity : AppCompatActivity() {
         setupEnhancementSection()
         setupBluetoothProfileSection()
         setupBackgroundSection()
+        setupAboutSection()
         setupUpdateSection()
     }
 
@@ -83,9 +87,12 @@ class SettingsActivity : AppCompatActivity() {
         super.onResume()
         refreshBatteryStatus()
         refreshBackgroundStatus()
+        refreshAboutSection()
     }
 
     override fun onDestroy() {
+        activeSecretToast?.cancel()
+        activeSecretToast = null
         super.onDestroy()
         uiScope.cancel()
     }
@@ -283,6 +290,80 @@ class SettingsActivity : AppCompatActivity() {
             if (hasCustom) R.string.settings_bg_status_custom else R.string.settings_bg_status_default
         )
         binding.btnResetBackground.isEnabled = hasCustom
+    }
+
+    private fun setupAboutSection() {
+        binding.tvAboutVersion.text = getString(R.string.settings_about_version, BuildConfig.VERSION_NAME)
+        binding.tvAboutManufacturer.setText(R.string.settings_about_manufacturer)
+
+        binding.cardAboutVersion.setOnClickListener {
+            handleSecretVersionTap()
+        }
+
+        binding.btnHideCloudPanel.setOnClickListener {
+            preferences.cloudPanelUnlocked = false
+            secretTapCount = 0
+            refreshAboutSection()
+            showSecretToast(getString(R.string.settings_cloud_panel_hidden), Toast.LENGTH_SHORT)
+        }
+
+        refreshAboutSection()
+    }
+
+    private fun refreshAboutSection() {
+        binding.btnHideCloudPanel.visibility =
+            if (preferences.cloudPanelUnlocked) View.VISIBLE else View.GONE
+    }
+
+    private fun handleSecretVersionTap() {
+        val now = System.currentTimeMillis()
+        if (now - lastSecretTapMs > SECRET_TAP_RESET_WINDOW_MS) {
+            secretTapCount = 0
+        }
+        lastSecretTapMs = now
+
+        if (preferences.cloudPanelUnlocked) {
+            showSecretToast(
+                getString(R.string.settings_cloud_panel_already_unlocked),
+                Toast.LENGTH_SHORT
+            )
+            return
+        }
+
+        secretTapCount += 1
+        val remaining = SECRET_TAP_TARGET - secretTapCount
+        when {
+            remaining > SECRET_TAP_COUNTDOWN_START -> Unit
+            remaining in 1..SECRET_TAP_COUNTDOWN_START -> {
+                showSecretToast(
+                    getString(R.string.settings_cloud_panel_countdown, remaining),
+                    Toast.LENGTH_SHORT
+                )
+            }
+
+            else -> {
+                preferences.cloudPanelUnlocked = true
+                secretTapCount = 0
+                refreshAboutSection()
+                showSecretToast(
+                    getString(R.string.settings_cloud_panel_unlocked),
+                    Toast.LENGTH_LONG
+                )
+            }
+        }
+    }
+
+    private fun showSecretToast(message: String, duration: Int) {
+        activeSecretToast?.cancel()
+        val toast = Toast.makeText(this, message, duration)
+        activeSecretToast = toast
+        toast.show()
+    }
+
+    companion object {
+        private const val SECRET_TAP_TARGET = 20
+        private const val SECRET_TAP_COUNTDOWN_START = 5
+        private const val SECRET_TAP_RESET_WINDOW_MS = 3_000L
     }
 
     private fun setupUpdateSection() {

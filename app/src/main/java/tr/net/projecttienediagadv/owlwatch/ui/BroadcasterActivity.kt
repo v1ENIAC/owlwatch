@@ -161,6 +161,11 @@ class BroadcasterActivity : AppCompatActivity() {
         renderStage()
     }
 
+    override fun onResume() {
+        super.onResume()
+        renderCloudPairingState()
+    }
+
     override fun onStart() {
         super.onStart()
         batteryTelemetryMonitor.start { telemetry ->
@@ -411,6 +416,10 @@ class BroadcasterActivity : AppCompatActivity() {
     }
 
     private fun renderCloudPairingState() {
+        val unlocked = preferences.cloudPanelUnlocked
+        binding.layoutCloudPanelSection.visibility = if (unlocked) View.VISIBLE else View.GONE
+        if (!unlocked) return
+
         val creds = secureTokenStore.load()
         if (creds == null) {
             binding.layoutCloudUnpaired.visibility = View.VISIBLE
@@ -436,18 +445,33 @@ class BroadcasterActivity : AppCompatActivity() {
             }
 
             MainActivity.BroadcastMode.REMOTE -> {
-                val creds = secureTokenStore.load()
-                if (creds == null) {
-                    Toast.makeText(this, R.string.broadcaster_cloud_pair_required, Toast.LENGTH_LONG).show()
-                    return
-                }
-                val hasCamera = ContextCompat.checkSelfPermission(
-                    this,
-                    Manifest.permission.CAMERA
-                ) == PackageManager.PERMISSION_GRANTED
-                if (!hasCamera) {
-                    cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
-                    return
+                val panelUnlocked = preferences.cloudPanelUnlocked
+                val creds = if (panelUnlocked) secureTokenStore.load() else null
+                if (panelUnlocked && creds != null) {
+                    val hasCamera = ContextCompat.checkSelfPermission(
+                        this,
+                        Manifest.permission.CAMERA
+                    ) == PackageManager.PERMISSION_GRANTED
+                    if (!hasCamera) {
+                        cameraPermissionLauncher.launch(Manifest.permission.CAMERA)
+                        return
+                    }
+                } else if (!panelUnlocked) {
+                    val pin = binding.etRemotePin.text?.toString()?.trim().orEmpty()
+                    if (pin.length < 4) {
+                        Toast.makeText(this, R.string.broadcaster_pin_required, Toast.LENGTH_SHORT).show()
+                        return
+                    }
+                } else {
+                    val pin = binding.etRemotePin.text?.toString()?.trim().orEmpty()
+                    if (pin.isEmpty()) {
+                        Toast.makeText(this, R.string.broadcaster_cloud_pair_required, Toast.LENGTH_LONG).show()
+                        return
+                    }
+                    if (pin.length < 4) {
+                        Toast.makeText(this, R.string.broadcaster_pin_required, Toast.LENGTH_SHORT).show()
+                        return
+                    }
                 }
             }
 
@@ -479,7 +503,7 @@ class BroadcasterActivity : AppCompatActivity() {
             }
 
             MainActivity.BroadcastMode.REMOTE -> {
-                val creds = secureTokenStore.load()
+                val creds = if (preferences.cloudPanelUnlocked) secureTokenStore.load() else null
                 if (creds != null) {
                     cloudFrameBroadcaster?.stop()
                     val broadcaster = CloudFrameBroadcaster(

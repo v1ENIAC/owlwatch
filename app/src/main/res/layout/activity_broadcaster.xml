@@ -451,6 +451,13 @@
                                 android:textStyle="bold" />
                         </LinearLayout>
 
+                        <!-- TieneDiaga Panel Eşleştirme (Varsayılan Gizli; 20 Dokunuşla Açılır) -->
+                        <LinearLayout
+                            android:id="@+id/layoutCloudPanelSection"
+                            android:layout_width="match_parent"
+                            android:layout_height="wrap_content"
+                            android:orientation="vertical"
+                            android:visibility="gone">
                         <!-- TieneDiaga Panel Eşleştirme -->
                         <View
                             android:layout_width="match_parent"
@@ -543,6 +550,7 @@
                                 android:textSize="11sp"
                                 app:cornerRadius="12dp"
                                 app:strokeColor="@color/owl_red" />
+                        </LinearLayout>
                         </LinearLayout>
                     </LinearLayout>
                 </LinearLayout>

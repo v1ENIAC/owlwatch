@@ -197,6 +197,16 @@
     <string name="settings_bg_save_failed">Görsel işlenemedi. Lütfen geçerli bir resim dosyası seçin.</string>
     <string name="settings_bg_reset_done">Varsayılan siyah arka plana dönüldü.</string>
 
+    <!-- Ayarlar: Uygulama Bilgisi & Gizli Panel Kilidi -->
+    <string name="settings_section_about">Uygulama Bilgisi</string>
+    <string name="settings_about_version">Güncel Sürüm: v%1$s</string>
+    <string name="settings_about_manufacturer">Üretici: Project TieneDiaga</string>
+    <string name="settings_btn_hide_cloud_panel">Panel Bağlantısını Gizle</string>
+    <string name="settings_cloud_panel_countdown">Gelişmiş panel bağlantısı için %1$d dokunuş kaldı</string>
+    <string name="settings_cloud_panel_unlocked">TieneDiaga Panel Eşleştirme açıldı.</string>
+    <string name="settings_cloud_panel_already_unlocked">TieneDiaga Panel Eşleştirme zaten açık.</string>
+    <string name="settings_cloud_panel_hidden">TieneDiaga Panel Eşleştirme gizlendi.</string>
+
     <!-- Ayarlar: Uygulama Güncelleme -->
     <string name="settings_section_update">Uygulama Güncelleme</string>
     <string name="settings_current_version">Mevcut Sürüm: v%1$s</string>

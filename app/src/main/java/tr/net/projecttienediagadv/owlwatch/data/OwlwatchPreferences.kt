@@ -109,6 +109,12 @@ class OwlwatchPreferences(
             }.apply()
         }
 
+    var cloudPanelUnlocked: Boolean
+        get() = prefs.getBoolean(KEY_CLOUD_PANEL_UNLOCKED, DEFAULT_CLOUD_PANEL_UNLOCKED)
+        set(value) {
+            prefs.edit().putBoolean(KEY_CLOUD_PANEL_UNLOCKED, value).apply()
+        }
+
     var otaManifestEtag: String?
         get() = prefs.getString(KEY_OTA_MANIFEST_ETAG, null)?.takeIf { it.isNotBlank() }
         set(value) {
@@ -135,11 +141,13 @@ class OwlwatchPreferences(
         const val KEY_CUSTOM_BACKGROUND_PATH = "custom_background_path"
         const val KEY_MEMBER_BEARER_TOKEN = "member_bearer_token"
         const val KEY_OTA_MANIFEST_ETAG = "ota_manifest_etag"
+        const val KEY_CLOUD_PANEL_UNLOCKED = "cloud_panel_unlocked"
 
         val DEFAULT_DEVICE_ROLE: DeviceRole = DeviceRole.VIEWER_ONLY
         val DEFAULT_ENHANCEMENT_MODE: EnhancementMode = EnhancementMode.OFF
         const val DEFAULT_SCREEN_OFF_STREAMING: Boolean = true
         const val DEFAULT_AMOLED_BLACK_OVERLAY: Boolean = false
+        const val DEFAULT_CLOUD_PANEL_UNLOCKED: Boolean = false
         const val DEFAULT_IDLE_SLEEP_SECONDS: Int = 60
         const val MIN_IDLE_SLEEP_SECONDS: Int = 30
         const val MAX_IDLE_SLEEP_SECONDS: Int = 300
