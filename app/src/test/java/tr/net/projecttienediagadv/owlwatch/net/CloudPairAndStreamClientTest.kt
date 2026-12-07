@@ -88,4 +88,11 @@ class CloudPairAndStreamClientTest {
         assertEquals(RemoteCommand.QualityCommand("fhd"), result.commands[1])
         assertTrue(result.commands[2] is RemoteCommand.DisconnectCommand)
     }
+
+    @Test
+    fun `buildAuthHeaders sets both proxy-safe X-Owl-Token and Authorization Bearer headers`() {
+        val headers = CloudPairAndStreamClient.buildAuthHeaders("  owd_sampleToken123456  ")
+        assertEquals("owd_sampleToken123456", headers[CloudPairAndStreamClient.HEADER_OWL_TOKEN])
+        assertEquals("Bearer owd_sampleToken123456", headers[CloudPairAndStreamClient.HEADER_AUTHORIZATION])
+    }
 }

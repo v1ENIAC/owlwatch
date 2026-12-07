@@ -520,16 +520,8 @@ class BroadcasterActivity : AppCompatActivity() {
                                 runOnUiThread {
                                     binding.tvActiveStreamStats.text = message
                                     if (fatal) {
-                                        val isAuthError = message.contains("401") ||
-                                            message.contains("403") ||
-                                            message.contains("jeton", ignoreCase = true) ||
-                                            message.contains("yetkilendirme", ignoreCase = true)
                                         if (isBroadcasting) {
                                             stopBroadcasting()
-                                        }
-                                        if (isAuthError) {
-                                            secureTokenStore.clear()
-                                            renderCloudPairingState()
                                         }
                                         binding.tvCloudPairStatus.text = message
                                         Toast.makeText(

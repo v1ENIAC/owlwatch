@@ -92,7 +92,9 @@ class CloudPairAndStreamClient(
 
         val startedNs = System.nanoTime()
         val conn = openSecurePost(endpoint, "image/jpeg")
-        conn.setRequestProperty("Authorization", "Bearer ${token.trim()}")
+        for ((headerName, headerValue) in buildAuthHeaders(token)) {
+            conn.setRequestProperty(headerName, headerValue)
+        }
         conn.setRequestProperty("X-Owl-Battery", battery.coerceIn(-1, 100).toString())
         conn.setRequestProperty("X-Owl-Charging", if (isCharging) "1" else "0")
         if (tempC != null && tempC.isFinite()) {
@@ -108,7 +110,7 @@ class CloudPairAndStreamClient(
             val stream = if (status in 200..299) conn.inputStream else conn.errorStream
             val bodyText = stream?.bufferedReader(StandardCharsets.UTF_8)?.use { it.readText() }.orEmpty()
             if (status == 401 || status == 403) {
-                throw SecurityException("Cihaz jetonu geçersiz veya iptal edildi (HTTP $status).")
+                throw SecurityException("Cihaz jetonu geçersiz veya iptal edildi (HTTP $status: ${extractErrorCode(bodyText)}).")
             }
             if (status !in 200..299) {
                 throw IOException("Kare gönderimi başarısız (HTTP $status)")
@@ -140,6 +142,8 @@ class CloudPairAndStreamClient(
         const val DEFAULT_CONNECT_TIMEOUT_MS = 8_000
         const val DEFAULT_READ_TIMEOUT_MS = 10_000
         const val MAX_FRAME_BYTES = 512 * 1024
+        const val HEADER_OWL_TOKEN = "X-Owl-Token"
+        const val HEADER_AUTHORIZATION = "Authorization"
 
         val ALLOWED_HOSTS: Set<String> = setOf(
             "projecttienediagadv.net.tr",
@@ -165,6 +169,15 @@ class CloudPairAndStreamClient(
                 throw SecurityException("İzinli olmayan OwlWatch sunucusu reddedildi: $host")
             }
             return uri
+        }
+
+        fun buildAuthHeaders(token: String): Map<String, String> {
+            val clean = token.trim()
+            require(clean.isNotEmpty()) { "Cihaz Bearer jetonu boş olamaz." }
+            return linkedMapOf(
+                HEADER_OWL_TOKEN to clean,
+                HEADER_AUTHORIZATION to "Bearer $clean"
+            )
         }
 
         fun validatePairCode(rawCode: String): String {
