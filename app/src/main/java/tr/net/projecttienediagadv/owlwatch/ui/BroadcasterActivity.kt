@@ -75,6 +75,7 @@ class BroadcasterActivity : AppCompatActivity() {
     private var selectedMode: MainActivity.BroadcastMode = MainActivity.BroadcastMode.REMOTE
     private var useFrontCamera: Boolean = false
     private var selectedBtDeviceName: String? = null
+    private var activeRemotePort: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT
     private var remoteEndpoint: String = ""
     private var isBroadcasting: Boolean = false
 
@@ -148,10 +149,16 @@ class BroadcasterActivity : AppCompatActivity() {
         secureTokenStore = SecureTokenStore(this)
         selectedMode = parseModeExtra(intent.getStringExtra(EXTRA_BROADCAST_MODE))
 
-        remoteEndpoint = if (preferences.pinRemoteLocked) {
-            preferences.pinnedRemoteEndpoint ?: resolveLocalIpEndpoint()
+        val pinnedEndpoint = if (preferences.pinRemoteLocked) preferences.pinnedRemoteEndpoint else null
+        if (!pinnedEndpoint.isNullOrBlank()) {
+            val parsedPort = pinnedEndpoint.substringAfterLast(':', "").toIntOrNull()
+            if (parsedPort != null && parsedPort in ClosedNetworkTransport.MIN_PORT..ClosedNetworkTransport.MAX_PORT) {
+                activeRemotePort = parsedPort
+            }
+            remoteEndpoint = pinnedEndpoint
         } else {
-            resolveLocalIpEndpoint()
+            activeRemotePort = ClosedNetworkTransport.DEFAULT_STREAM_PORT
+            remoteEndpoint = resolveLocalIpEndpoint(activeRemotePort)
         }
         binding.tvRemoteIp.text = remoteEndpoint
 
@@ -270,11 +277,17 @@ class BroadcasterActivity : AppCompatActivity() {
         }
 
         binding.btnRefreshRemoteIp.setOnClickListener {
-            remoteEndpoint = resolveLocalIpEndpoint()
+            activeRemotePort = generateRandomRemotePort()
+            remoteEndpoint = resolveLocalIpEndpoint(activeRemotePort)
             binding.tvRemoteIp.text = remoteEndpoint
-            if (preferences.pinRemoteLocked) {
+            if (binding.switchPinRemote.isChecked || preferences.pinRemoteLocked) {
                 preferences.pinnedRemoteEndpoint = remoteEndpoint
             }
+            Toast.makeText(
+                this,
+                "Yeni uzak adres oluşturuldu: $remoteEndpoint",
+                Toast.LENGTH_SHORT
+            ).show()
         }
 
         binding.btnShareRemoteIp.setOnClickListener {
@@ -535,7 +548,10 @@ class BroadcasterActivity : AppCompatActivity() {
         return true
     }
 
-    private fun startLocalHttpServer(pin: String): LocalHttpStreamServer {
+    private fun startLocalHttpServer(
+        pin: String,
+        port: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT
+    ): LocalHttpStreamServer {
         localHttpStreamServer?.stop()
         val server = LocalHttpStreamServer(
             listener = object : LocalHttpStreamServer.Listener {
@@ -583,7 +599,7 @@ class BroadcasterActivity : AppCompatActivity() {
                 }
             }
         )
-        server.start(port = ClosedNetworkTransport.DEFAULT_STREAM_PORT, pin = pin)
+        server.start(port = port, pin = pin)
         localHttpStreamServer = server
         return server
     }
@@ -684,7 +700,7 @@ class BroadcasterActivity : AppCompatActivity() {
                     preferences.pinnedRemotePin = pin
                     preferences.pinnedRemoteEndpoint = remoteEndpoint
                 }
-                val localServer = if (pin.length >= 4) startLocalHttpServer(pin) else null
+                val localServer = if (pin.length >= 4) startLocalHttpServer(pin, activeRemotePort) else null
                 val cloudToken = if (preferences.cloudPanelUnlocked) secureTokenStore.load()?.token else null
                 if (cloudToken != null || localServer != null) {
                     cloudFrameBroadcaster?.stop()
@@ -837,7 +853,15 @@ class BroadcasterActivity : AppCompatActivity() {
         )
     }
 
-    private fun resolveLocalIpEndpoint(): String {
+    private fun generateRandomRemotePort(): Int {
+        var candidate = 41900 + secureRandom.nextInt(18000)
+        if (candidate == activeRemotePort) {
+            candidate = 41900 + ((candidate - 41900 + 1) % 18000)
+        }
+        return candidate
+    }
+
+    private fun resolveLocalIpEndpoint(port: Int = activeRemotePort): String {
         val ipv4 = runCatching {
             val interfaces = NetworkInterface.getNetworkInterfaces()
             while (interfaces.hasMoreElements()) {
@@ -853,7 +877,7 @@ class BroadcasterActivity : AppCompatActivity() {
             }
             null
         }.getOrNull() ?: "192.168.1.100"
-        return "$ipv4:${ClosedNetworkTransport.DEFAULT_STREAM_PORT}"
+        return "$ipv4:$port"
     }
 
     private fun resolveModeShortName(): String = when (selectedMode) {
