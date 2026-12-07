@@ -2,12 +2,14 @@ package tr.net.projecttienediagadv.owlwatch.net
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
 import android.net.NetworkCapabilities
 import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.InputStream
 import java.io.OutputStream
+import java.net.Inet4Address
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
@@ -24,12 +26,13 @@ import java.util.concurrent.atomic.AtomicLong
  *
  * - `HttpURLConnection` yerine ham `Socket` kullanır; `AndroidManifest.xml` içindeki
  *   `android:usesCleartextTraffic="false"` politikası korunur.
- * - Özel LAN IPv4 adreslerinde Wi-Fi ağına (VPN hariç) bağlayarak mobil veri/VPN
- *   yönlendirmesinden kaynaklı bağlantı kopmalarını engeller.
+ * - Özel LAN IPv4 adreslerinde aynı `/24` alt ağındaki (VPN hariç) Wi-Fi ağına bağlanır.
+ * - Tek kalıcı TCP soketi (`Connection: keep-alive`) kullanır; sunucu kaynaklı boşta kapanmaları
+ *   Windows `SocketsHttpHandler` gibi tek seferlik şeffaf yenilemeyle (hata saymadan) atlatır.
  */
 class HttpStreamViewerClient(
-    private val host: String,
-    private val port: Int,
+    host: String,
+    port: Int,
     private val pin: String,
     private val listener: Listener,
     private val context: Context? = null
@@ -52,6 +55,12 @@ class HttpStreamViewerClient(
         fun onError(message: String)
     }
 
+    @Volatile
+    private var currentHost: String = host
+
+    @Volatile
+    private var currentPort: Int = port
+
     private val running = AtomicBoolean(false)
     private val connectedNotified = AtomicBoolean(false)
     private val lastSeq = AtomicLong(0L)
@@ -67,6 +76,22 @@ class HttpStreamViewerClient(
     private var commandExecutor: ExecutorService? = null
 
     fun isRunning(): Boolean = running.get()
+
+    /**
+     * Yayıncı cihazın yerel IP/Port'u değiştiğinde (ör. Wi-Fi re-DHCP) hedefi anlık günceller,
+     * sıra numarasını sıfırlar ve bekleyen soketi kapatarak yeni hedefe derhal bağlanır.
+     */
+    fun updateEndpoint(newHost: String, newPort: Int) {
+        val cleanedHost = newHost.trim().removePrefix("/")
+        if (cleanedHost.isEmpty() || newPort !in 1..65535) return
+        currentHost = cleanedHost
+        currentPort = newPort
+        lastSeq.set(0L)
+        val stalled = activePollSocket
+        if (stalled != null) {
+            runCatching { stalled.close() }
+        }
+    }
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
@@ -117,29 +142,50 @@ class HttpStreamViewerClient(
         }
     }
 
-    private fun createSocketForHost(preferWifiBinding: Boolean = true): Socket {
+    private fun createSocketForHost(targetHost: String): Socket {
         val ctx = context
-        if (preferWifiBinding && ctx != null && ClosedNetworkTransport.isPrivateLanIpv4(host)) {
+        if (ctx != null && ClosedNetworkTransport.isPrivateLanIpv4(targetHost)) {
             runCatching {
                 val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
                 if (cm != null) {
-                    val active = cm.activeNetwork
-                    val activeCaps = if (active != null) cm.getNetworkCapabilities(active) else null
-                    if (active != null &&
-                        activeCaps != null &&
-                        activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                        !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                    ) {
-                        return active.socketFactory.createSocket()
-                    }
+                    val targetPrefix24 = extractIpv4Slash24Prefix(targetHost)
+                    val wifiNetworks = mutableListOf<Network>()
+
                     @Suppress("DEPRECATION")
                     for (network in cm.allNetworks.orEmpty()) {
                         val caps = cm.getNetworkCapabilities(network) ?: continue
                         if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
+                            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
                         ) {
-                            return network.socketFactory.createSocket()
+                            wifiNetworks.add(network)
                         }
+                    }
+
+                    // 1. Aynı /24 alt ağındaki Wi-Fi ağı
+                    if (targetPrefix24 != null) {
+                        for (net in wifiNetworks) {
+                            val linkProps = cm.getLinkProperties(net) ?: continue
+                            val sameSubnet = linkProps.linkAddresses.any { la ->
+                                val addr = la.address
+                                addr is Inet4Address &&
+                                    extractIpv4Slash24Prefix(addr.hostAddress.orEmpty()) == targetPrefix24
+                            }
+                            if (sameSubnet) {
+                                return net.socketFactory.createSocket()
+                            }
+                        }
+                    }
+
+                    // 2. activeNetwork Wi-Fi ise onu kullan
+                    val active = cm.activeNetwork
+                    if (active != null && wifiNetworks.contains(active)) {
+                        return active.socketFactory.createSocket()
+                    }
+
+                    // 3. Herhangi bir kısıtlamasız, VPN olmayan Wi-Fi ağı
+                    wifiNetworks.firstOrNull()?.let { net ->
+                        return net.socketFactory.createSocket()
                     }
                 }
             }
@@ -147,19 +193,21 @@ class HttpStreamViewerClient(
         return Socket()
     }
 
-    private fun formatHostHeader(): String =
-        if (host.contains(':')) "[$host]:$port" else "$host:$port"
+    private fun formatHostHeader(targetHost: String, targetPort: Int): String =
+        if (targetHost.contains(':')) "[$targetHost]:$targetPort" else "$targetHost:$targetPort"
 
     private fun runPollLoop() {
         runCatching {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE)
         }
         var consecutiveErrors = 0
-        val hostHeader = formatHostHeader()
         val lineBuffer = ByteArrayOutputStream(128)
         var persistentSocket: Socket? = null
         var persistentInput: BufferedInputStream? = null
         var persistentOutput: OutputStream? = null
+        var connectedHost = ""
+        var connectedPort = -1
+        var recycledOnce = false
 
         fun closePersistentSocket() {
             val s = persistentSocket
@@ -167,6 +215,8 @@ class HttpStreamViewerClient(
             persistentInput = null
             persistentOutput = null
             activePollSocket = null
+            connectedHost = ""
+            connectedPort = -1
             if (s != null) {
                 runCatching { s.close() }
             }
@@ -174,19 +224,30 @@ class HttpStreamViewerClient(
 
         try {
             while (running.get()) {
+                val targetHost = currentHost
+                val targetPort = currentPort
+                val hostHeader = formatHostHeader(targetHost, targetPort)
+                var reusedSocket = false
+
                 try {
                     val currentSock = persistentSocket
-                    if (currentSock == null || currentSock.isClosed || !currentSock.isConnected) {
+                    val endpointChanged = connectedHost != targetHost || connectedPort != targetPort
+                    if (currentSock == null || currentSock.isClosed || !currentSock.isConnected || endpointChanged) {
                         closePersistentSocket()
-                        val fresh = createSocketForHost(preferWifiBinding = (consecutiveErrors % 2 == 0))
+                        val fresh = createSocketForHost(targetHost)
                         activePollSocket = fresh
                         fresh.tcpNoDelay = true
                         fresh.keepAlive = true
                         fresh.soTimeout = POLL_SO_TIMEOUT_MS
-                        fresh.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                        fresh.connect(InetSocketAddress(targetHost, targetPort), CONNECT_TIMEOUT_MS)
                         persistentSocket = fresh
                         persistentInput = BufferedInputStream(fresh.getInputStream(), SOCKET_READ_BUFFER_BYTES)
                         persistentOutput = fresh.getOutputStream()
+                        connectedHost = targetHost
+                        connectedPort = targetPort
+                        reusedSocket = false
+                    } else {
+                        reusedSocket = true
                     }
 
                     val input = persistentInput ?: throw EOFException("Giriş akışı hazır değil")
@@ -205,13 +266,33 @@ class HttpStreamViewerClient(
                     output.write(req.toByteArray(StandardCharsets.US_ASCII))
                     output.flush()
 
-                    val statusLine = readAsciiLine(input, lineBuffer) ?: throw EOFException("Sunucu bağlantıyı kapattı")
+                    val statusLine = try {
+                        readAsciiLine(input, lineBuffer)
+                    } catch (eof: EOFException) {
+                        if (reusedSocket && !recycledOnce) {
+                            recycledOnce = true
+                            closePersistentSocket()
+                            continue
+                        }
+                        throw eof
+                    }
+                    if (statusLine == null) {
+                        if (reusedSocket && !recycledOnce) {
+                            recycledOnce = true
+                            closePersistentSocket()
+                            continue
+                        }
+                        throw EOFException("Sunucu bağlantıyı kapattı")
+                    }
+                    recycledOnce = false
+
                     val statusCode = parseStatusCode(statusLine)
 
                     val headers = HashMap<String, String>()
                     var headerCount = 0
                     while (headerCount < MAX_HEADERS) {
-                        val line = readAsciiLine(input, lineBuffer) ?: break
+                        val line = readAsciiLine(input, lineBuffer)
+                            ?: throw EOFException("Başlık okunurken bağlantı kapandı")
                         if (line.isEmpty()) break
                         val colon = line.indexOf(':')
                         if (colon > 0) {
@@ -278,12 +359,18 @@ class HttpStreamViewerClient(
                     }
                 } catch (err: Throwable) {
                     closePersistentSocket()
-                    lastSeq.set(0L)
+                    recycledOnce = false
                     if (err is Error && err !is AssertionError) throw err
                     if (!running.get()) return
+                    // Hedef anlık değiştiyse yeni hedefe hemen bağlan, hata sayma.
+                    if (currentHost != targetHost || currentPort != targetPort) {
+                        lastSeq.set(0L)
+                        continue
+                    }
+                    lastSeq.set(0L)
                     consecutiveErrors++
                     val wasConnected = connectedNotified.get()
-                    val detail = "${err.javaClass.simpleName}: ${err.message ?: "bağlantı zaman aşımı"} ($host:$port)"
+                    val detail = "${err.javaClass.simpleName}: ${err.message ?: "bağlantı zaman aşımı"} ($targetHost:$targetPort)"
                     val shouldReportError = if (wasConnected) {
                         consecutiveErrors >= 3 && (consecutiveErrors == 3 || consecutiveErrors % 3 == 0)
                     } else {
@@ -310,13 +397,15 @@ class HttpStreamViewerClient(
     }
 
     private fun sendCommandBlocking(jsonBody: String) {
+        val targetHost = currentHost
+        val targetPort = currentPort
         runCatching {
             val payload = jsonBody.toByteArray(StandardCharsets.UTF_8)
-            val hostHeader = formatHostHeader()
-            createSocketForHost().use { s ->
+            val hostHeader = formatHostHeader(targetHost, targetPort)
+            createSocketForHost(targetHost).use { s ->
                 s.tcpNoDelay = true
                 s.soTimeout = COMMAND_TIMEOUT_MS
-                s.connect(InetSocketAddress(host, port), COMMAND_TIMEOUT_MS)
+                s.connect(InetSocketAddress(targetHost, targetPort), COMMAND_TIMEOUT_MS)
 
                 val req = StringBuilder(256)
                     .append("POST /command HTTP/1.1\r\n")
@@ -390,6 +479,13 @@ class HttpStreamViewerClient(
         private val IPV6_BRACKET_REGEX = Regex("""\[([0-9a-fA-F:]+)](?::(\d{1,5}))?""")
         private val HOSTNAME_PORT_REGEX = Regex("""([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*)(?::(\d{1,5}))?""")
 
+        private fun extractIpv4Slash24Prefix(ip: String): String? {
+            val parts = ip.trim().removePrefix("/").split(".")
+            if (parts.size != 4) return null
+            if (parts.any { it.toIntOrNull() !in 0..255 }) return null
+            return "${parts[0]}.${parts[1]}.${parts[2]}"
+        }
+
         /**
          * Paylaşım metinleri, URL önekleri (`Owlwatch:`, `http://`, `https://`, `/`) ve
          * yol uzantıları (`/frame`) içinden ilk geçerli `host:port` veya `host` adresini çıkarır.
@@ -406,7 +502,6 @@ class HttpStreamViewerClient(
             cleaned = cleaned.trimStart('/')
             if (cleaned.isEmpty()) return null
 
-            // 1. Önce [IPv6]:port
             IPV6_BRACKET_REGEX.find(cleaned)?.let { match ->
                 val hostPart = match.groupValues[1]
                 val portStr = match.groupValues[2]
@@ -414,7 +509,6 @@ class HttpStreamViewerClient(
                 return if (portPart in 1..65535) Pair(hostPart, portPart) else null
             }
 
-            // 2. IPv4[:port] (paylaşılmış metin veya URL içinde dahi yakalar)
             IPV4_PORT_REGEX.find(cleaned)?.let { match ->
                 val hostPart = match.groupValues[1]
                 val octets = hostPart.split(".")
@@ -426,7 +520,6 @@ class HttpStreamViewerClient(
                 }
             }
 
-            // 3. Alan adı[:port]
             val firstToken = cleaned.substringBefore('/').substringBefore('?').substringBeforeWhitespace()
             if (firstToken.isEmpty() || firstToken.count { it == ':' } > 1) return null
             HOSTNAME_PORT_REGEX.matchEntire(firstToken)?.let { match ->

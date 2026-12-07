@@ -83,7 +83,7 @@
 
         <activity
             android:name=".ui.ViewerActivity"
-            android:configChanges="orientation|screenSize"
+            android:configChanges="orientation|screenSize|smallestScreenSize|screenLayout"
             android:exported="false"
             android:screenOrientation="unspecified" />
 

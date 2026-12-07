@@ -29,6 +29,8 @@ import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
 import android.widget.LinearLayout
 import java.util.concurrent.Executors
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -216,6 +218,20 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var reusableBitmap: Bitmap? = null
     private val redrawExecutor = Executors.newSingleThreadExecutor()
     private val surfacePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+    private val pendingRenderFrame = AtomicReference<ByteArray?>(null)
+    private val renderScheduled = AtomicBoolean(false)
+
+    @Volatile
+    private var activeHttpHost: String = ""
+
+    @Volatile
+    private var activeHttpPort: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT
+
+    @Volatile
+    private var lastRecoveryDiscoveryMs: Long = 0L
+
+    @Volatile
+    private var isRecoveryDiscovering: Boolean = false
 
     @Volatile
     private var isConnectedToStream: Boolean = false
@@ -330,7 +346,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        stopRecoveryDiscovery()
         stopActiveViewerClients()
+        pendingRenderFrame.set(null)
         lastJpegBytes = null
         releaseReusableBitmap()
         redrawExecutor.shutdownNow()
@@ -674,6 +692,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun onFrameActiveUi() {
+        if (isRecoveryDiscovering) {
+            stopRecoveryDiscovery()
+        }
         if (binding.tvViewerConnectionStatus.visibility != View.GONE) {
             binding.tvViewerConnectionStatus.visibility = View.GONE
         }
@@ -685,6 +706,10 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun startHttpViewerClient(host: String, port: Int, pin: String) {
+        activeHttpHost = host
+        activeHttpPort = port
+        lastRecoveryDiscoveryMs = 0L
+        stopRecoveryDiscovery()
         val client = HttpStreamViewerClient(
             host = host,
             port = port,
@@ -708,7 +733,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     flashOn: Boolean,
                     fps: Double
                 ) {
-                    renderJpegToSurface(jpegBytes)
+                    enqueueFrameRender(jpegBytes)
                     val telemetry = buildTelemetrySnapshot(battery, isCharging, tempC)
                     runOnUiThread {
                         if (!isConnectedToStream) return@runOnUiThread
@@ -742,6 +767,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
 
                 override fun onError(message: String) {
+                    if (isConnectedToStream && selectedMode == MainActivity.BroadcastMode.CLOSED_NETWORK) {
+                        maybeTriggerLanRecoveryDiscovery()
+                    }
                     runOnUiThread {
                         if (!isConnectedToStream) return@runOnUiThread
                         binding.tvViewerConnectionStatus.text =
@@ -761,7 +789,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             targetDeviceNameOrAddress = targetDevice,
             listener = object : BluetoothStreamViewerClient.Listener {
                 override fun onFrame(jpegBytes: ByteArray) {
-                    renderJpegToSurface(jpegBytes)
+                    enqueueFrameRender(jpegBytes)
                     if (!hasReceivedFirstFrame) {
                         runOnUiThread {
                             if (isConnectedToStream) {
@@ -898,14 +926,88 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
+    private fun enqueueFrameRender(jpegBytes: ByteArray) {
+        lastJpegBytes = jpegBytes
+        pendingRenderFrame.set(jpegBytes)
+        scheduleRenderDrain()
+    }
+
+    private fun scheduleRenderDrain() {
+        if (!isConnectedToStream || redrawExecutor.isShutdown) return
+        if (!renderScheduled.compareAndSet(false, true)) return
+        val submitted = runCatching {
+            redrawExecutor.execute {
+                try {
+                    while (isConnectedToStream) {
+                        val next = pendingRenderFrame.getAndSet(null) ?: break
+                        renderJpegToSurface(next)
+                    }
+                } finally {
+                    renderScheduled.set(false)
+                    if (isConnectedToStream && pendingRenderFrame.get() != null) {
+                        scheduleRenderDrain()
+                    }
+                }
+            }
+            true
+        }.getOrDefault(false)
+        if (!submitted) {
+            renderScheduled.set(false)
+        }
+    }
+
+    private fun maybeTriggerLanRecoveryDiscovery() {
+        val now = System.currentTimeMillis()
+        if (isRecoveryDiscovering || now - lastRecoveryDiscoveryMs < LAN_RECOVERY_THROTTLE_MS) return
+        lastRecoveryDiscoveryMs = now
+        isRecoveryDiscovering = true
+        runOnUiThread {
+            if (!isConnectedToStream || selectedMode != MainActivity.BroadcastMode.CLOSED_NETWORK) {
+                isRecoveryDiscovering = false
+                return@runOnUiThread
+            }
+            val transport = closedNetworkTransport ?: ClosedNetworkTransport(this).also {
+                closedNetworkTransport = it
+            }
+            transport.discoverBroadcasters(
+                enableUdpBroadcastFallback = true,
+                callback = object : ClosedNetworkTransport.DiscoveryCallback {
+                    override fun onDeviceFound(device: DiscoveredDevice) {
+                        if (!isConnectedToStream || selectedMode != MainActivity.BroadcastMode.CLOSED_NETWORK) return
+                        if (!ClosedNetworkTransport.isPrivateLanIpv4(device.hostAddress)) return
+                        discoveredLocalDevice = device
+                        if (device.hostAddress != activeHttpHost || device.port != activeHttpPort) {
+                            activeHttpHost = device.hostAddress
+                            activeHttpPort = device.port
+                            httpViewerClient?.updateEndpoint(device.hostAddress, device.port)
+                            stopRecoveryDiscovery()
+                            runOnUiThread {
+                                if (!isConnectedToStream) return@runOnUiThread
+                                binding.tvViewerConnectionStatus.text = getString(
+                                    R.string.viewer_connecting_overlay,
+                                    "${device.hostAddress}:${device.port}"
+                                )
+                                binding.tvViewerConnectionStatus.visibility = View.VISIBLE
+                            }
+                        }
+                    }
+                }
+            )
+        }
+    }
+
+    private fun stopRecoveryDiscovery() {
+        if (isRecoveryDiscovering) {
+            isRecoveryDiscovering = false
+            closedNetworkTransport?.stopDiscovery()
+        }
+    }
+
     private fun triggerImmediateRedraw() {
         val bytes = lastJpegBytes ?: return
         if (!surfaceReady || !isConnectedToStream || redrawExecutor.isShutdown) return
-        runCatching {
-            redrawExecutor.execute {
-                renderJpegToSurface(bytes)
-            }
-        }
+        pendingRenderFrame.set(bytes)
+        scheduleRenderDrain()
     }
 
     private fun recordSuccessfulConnectionHistory() {
@@ -1258,7 +1360,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun disconnectToSetup() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+        stopRecoveryDiscovery()
         stopActiveViewerClients()
+        pendingRenderFrame.set(null)
         lastJpegBytes = null
         releaseReusableBitmap()
         if (isMicActive) {
@@ -1293,6 +1397,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     companion object {
         const val EXTRA_BROADCAST_MODE = "extra_broadcast_mode"
+        private const val LAN_RECOVERY_THROTTLE_MS = 6_000L
 
         fun createIntent(context: Context, mode: MainActivity.BroadcastMode): Intent =
             Intent(context, ViewerActivity::class.java).apply {
