@@ -590,12 +590,15 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun onFirstFrameReceivedUi() {
-        if (hasReceivedFirstFrame) return
-        hasReceivedFirstFrame = true
-        binding.tvViewerConnectionStatus.visibility = View.GONE
+    private fun onFrameActiveUi() {
+        if (binding.tvViewerConnectionStatus.visibility != View.GONE) {
+            binding.tvViewerConnectionStatus.visibility = View.GONE
+        }
         binding.tvViewerLiveBadge.setText(R.string.viewer_live_badge)
-        recordSuccessfulConnectionHistory()
+        if (!hasReceivedFirstFrame) {
+            hasReceivedFirstFrame = true
+            recordSuccessfulConnectionHistory()
+        }
     }
 
     private fun startHttpViewerClient(host: String, port: Int, pin: String) {
@@ -608,7 +611,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 override fun onConnected() {
                     runOnUiThread {
                         if (isConnectedToStream) {
-                            onFirstFrameReceivedUi()
+                            onFrameActiveUi()
                         }
                     }
                 }
@@ -626,7 +629,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     val telemetry = buildTelemetrySnapshot(battery, isCharging, tempC)
                     runOnUiThread {
                         if (!isConnectedToStream) return@runOnUiThread
-                        onFirstFrameReceivedUi()
+                        onFrameActiveUi()
                         isFlashEnabled = flashOn
                         updateBroadcasterTelemetry(telemetry)
                         renderAudioAndControlStates()
@@ -658,13 +661,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 override fun onError(message: String) {
                     runOnUiThread {
                         if (!isConnectedToStream) return@runOnUiThread
-                        if (!hasReceivedFirstFrame) {
-                            binding.tvViewerConnectionStatus.text =
-                                getString(R.string.viewer_waiting_connection_overlay, message)
-                            binding.tvViewerConnectionStatus.visibility = View.VISIBLE
-                        } else {
-                            Toast.makeText(this@ViewerActivity, message, Toast.LENGTH_SHORT).show()
-                        }
+                        binding.tvViewerConnectionStatus.text =
+                            getString(R.string.viewer_waiting_connection_overlay, message)
+                        binding.tvViewerConnectionStatus.visibility = View.VISIBLE
                     }
                 }
             }
@@ -683,7 +682,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     if (!hasReceivedFirstFrame) {
                         runOnUiThread {
                             if (isConnectedToStream) {
-                                onFirstFrameReceivedUi()
+                                onFrameActiveUi()
                             }
                         }
                     }

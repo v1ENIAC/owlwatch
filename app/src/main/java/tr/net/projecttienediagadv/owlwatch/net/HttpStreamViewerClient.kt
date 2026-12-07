@@ -7,6 +7,7 @@ import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.InputStream
+import java.io.OutputStream
 import java.net.InetSocketAddress
 import java.net.Socket
 import java.nio.charset.StandardCharsets
@@ -142,32 +143,55 @@ class HttpStreamViewerClient(
     private fun runPollLoop() {
         var consecutiveErrors = 0
         val hostHeader = formatHostHeader()
+        var persistentSocket: Socket? = null
+        var persistentInput: BufferedInputStream? = null
+        var persistentOutput: OutputStream? = null
 
-        while (running.get()) {
-            try {
-                val afterSeq = lastSeq.get()
-                val socket = createSocketForHost()
-                activePollSocket = socket
-                socket.use { s ->
-                    s.tcpNoDelay = true
-                    s.soTimeout = POLL_SO_TIMEOUT_MS
-                    s.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+        fun closePersistentSocket() {
+            val s = persistentSocket
+            persistentSocket = null
+            persistentInput = null
+            persistentOutput = null
+            activePollSocket = null
+            if (s != null) {
+                runCatching { s.close() }
+            }
+        }
+
+        try {
+            while (running.get()) {
+                try {
+                    val currentSock = persistentSocket
+                    if (currentSock == null || currentSock.isClosed || !currentSock.isConnected) {
+                        closePersistentSocket()
+                        val fresh = createSocketForHost()
+                        activePollSocket = fresh
+                        fresh.tcpNoDelay = true
+                        fresh.keepAlive = true
+                        fresh.soTimeout = POLL_SO_TIMEOUT_MS
+                        fresh.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
+                        persistentSocket = fresh
+                        persistentInput = BufferedInputStream(fresh.getInputStream())
+                        persistentOutput = fresh.getOutputStream()
+                    }
+
+                    val input = persistentInput ?: throw EOFException("Giriş akışı hazır değil")
+                    val output = persistentOutput ?: throw EOFException("Çıkış akışı hazır değil")
+                    val afterSeq = lastSeq.get()
 
                     val req = StringBuilder(256)
                         .append("GET /frame?afterSeq=").append(afterSeq).append("&wait=1 HTTP/1.1\r\n")
                         .append("Host: ").append(hostHeader).append("\r\n")
                         .append("X-Owl-Pin: ").append(pin).append("\r\n")
                         .append("X-Owl-Viewer-Id: ").append(viewerId).append("\r\n")
-                        .append("Connection: close\r\n")
+                        .append("Connection: keep-alive\r\n")
                         .append("\r\n")
                         .toString()
 
-                    val out = s.getOutputStream()
-                    out.write(req.toByteArray(StandardCharsets.US_ASCII))
-                    out.flush()
+                    output.write(req.toByteArray(StandardCharsets.US_ASCII))
+                    output.flush()
 
-                    val input = BufferedInputStream(s.getInputStream())
-                    val statusLine = readAsciiLine(input) ?: throw EOFException("Boş HTTP yanıtı")
+                    val statusLine = readAsciiLine(input) ?: throw EOFException("Sunucu bağlantıyı kapattı")
                     val statusCode = parseStatusCode(statusLine)
 
                     val headers = HashMap<String, String>()
@@ -183,6 +207,8 @@ class HttpStreamViewerClient(
                         }
                         headerCount++
                     }
+
+                    val serverWantsClose = headers["connection"].equals("close", ignoreCase = true)
 
                     when (statusCode) {
                         200 -> {
@@ -208,10 +234,16 @@ class HttpStreamViewerClient(
                                 }
                                 listener.onFrame(jpegBytes, seq, battery, isCharging, tempC, flashOn, fps)
                             }
+                            if (serverWantsClose) {
+                                closePersistentSocket()
+                            }
                         }
 
                         204 -> {
                             consecutiveErrors = 0
+                            if (serverWantsClose) {
+                                closePersistentSocket()
+                            }
                         }
 
                         401 -> {
@@ -230,23 +262,24 @@ class HttpStreamViewerClient(
                             throw EOFException("Beklenmeyen HTTP durum kodu: $statusCode")
                         }
                     }
+                } catch (err: Throwable) {
+                    closePersistentSocket()
+                    if (err is Error && err !is AssertionError) throw err
+                    if (!running.get()) return
+                    consecutiveErrors++
+                    val detail = "${err.javaClass.simpleName}: ${err.message ?: "bağlantı zaman aşımı"} ($host:$port)"
+                    if (consecutiveErrors == 1 || consecutiveErrors % 3 == 0) {
+                        listener.onError(detail)
+                    }
+                    try {
+                        Thread.sleep((500L * consecutiveErrors.coerceAtMost(4)))
+                    } catch (_: InterruptedException) {
+                        return
+                    }
                 }
-            } catch (err: Throwable) {
-                if (err is Error && err !is AssertionError) throw err
-                if (!running.get()) return
-                consecutiveErrors++
-                val detail = "${err.javaClass.simpleName}: ${err.message ?: "bağlantı zaman aşımı"} ($host:$port)"
-                if (consecutiveErrors == 1 || consecutiveErrors % 3 == 0) {
-                    listener.onError(detail)
-                }
-                try {
-                    Thread.sleep((500L * consecutiveErrors.coerceAtMost(4)))
-                } catch (_: InterruptedException) {
-                    return
-                }
-            } finally {
-                activePollSocket = null
             }
+        } finally {
+            closePersistentSocket()
         }
     }
 

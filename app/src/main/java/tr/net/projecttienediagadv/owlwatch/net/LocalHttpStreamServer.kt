@@ -222,59 +222,78 @@ class LocalHttpStreamServer(
             client.use { socket ->
                 socket.soTimeout = CLIENT_SO_TIMEOUT_MS
                 socket.tcpNoDelay = true
+                socket.keepAlive = true
 
                 val input = BufferedInputStream(socket.getInputStream())
                 val output = socket.getOutputStream()
-
-                val requestLine = readAsciiLine(input) ?: return
-                val parts = requestLine.split(" ")
-                if (parts.size < 2) {
-                    writeJsonResponse(output, 400, "Bad Request", """{"error":"bad_request"}""")
-                    return
-                }
-                val method = parts[0].uppercase(Locale.US)
-                val rawTarget = parts[1]
-
-                val headers = HashMap<String, String>()
-                var headerCount = 0
-                while (headerCount < MAX_HEADERS) {
-                    val line = readAsciiLine(input) ?: break
-                    if (line.isEmpty()) break
-                    val colon = line.indexOf(':')
-                    if (colon > 0) {
-                        val key = line.substring(0, colon).trim().lowercase(Locale.US)
-                        val value = line.substring(colon + 1).trim()
-                        headers[key] = value
-                    }
-                    headerCount++
-                }
-
-                val qIndex = rawTarget.indexOf('?')
-                val path = if (qIndex >= 0) rawTarget.substring(0, qIndex) else rawTarget
-                val queryParams = if (qIndex >= 0) parseQueryParams(rawTarget.substring(qIndex + 1)) else emptyMap()
-
-                val suppliedPin = headers["x-owl-pin"] ?: queryParams["pin"] ?: ""
-                if (!constantTimeEquals(activePin, suppliedPin)) {
-                    writeJsonResponse(output, 401, "Unauthorized", """{"error":"unauthorized"}""")
-                    return
-                }
-
                 val viewerIp = socket.inetAddress?.hostAddress ?: "unknown"
-                val viewerId = headers["x-owl-viewer-id"]?.takeIf { it.isNotBlank() } ?: viewerIp
-                if (!tryAcquireOrRefreshViewer(viewerId, viewerIp)) {
-                    writeJsonResponse(
-                        output,
-                        429,
-                        "Too Many Requests",
-                        """{"error":"max_viewers_reached","maxViewers":$MAX_CONCURRENT_VIEWERS}"""
-                    )
-                    return
-                }
 
-                when {
-                    method == "GET" && path == "/frame" -> handleGetFrame(queryParams, output)
-                    method == "POST" && path == "/command" -> handlePostCommand(viewerId, headers, input, output)
-                    else -> writeJsonResponse(output, 404, "Not Found", """{"error":"not_found"}""")
+                while (running.get() && !socket.isClosed) {
+                    val requestLine = readAsciiLine(input) ?: break
+                    if (requestLine.isBlank()) continue
+
+                    val parts = requestLine.split(" ")
+                    if (parts.size < 2) {
+                        writeJsonResponse(output, 400, "Bad Request", """{"error":"bad_request"}""", keepAlive = false)
+                        break
+                    }
+                    val method = parts[0].uppercase(Locale.US)
+                    val rawTarget = parts[1]
+
+                    val headers = HashMap<String, String>()
+                    var headerCount = 0
+                    while (headerCount < MAX_HEADERS) {
+                        val line = readAsciiLine(input) ?: break
+                        if (line.isEmpty()) break
+                        val colon = line.indexOf(':')
+                        if (colon > 0) {
+                            val key = line.substring(0, colon).trim().lowercase(Locale.US)
+                            val value = line.substring(colon + 1).trim()
+                            headers[key] = value
+                        }
+                        headerCount++
+                    }
+
+                    val wantsClose = headers["connection"].equals("close", ignoreCase = true)
+                    val qIndex = rawTarget.indexOf('?')
+                    val path = if (qIndex >= 0) rawTarget.substring(0, qIndex) else rawTarget
+                    val queryParams = if (qIndex >= 0) parseQueryParams(rawTarget.substring(qIndex + 1)) else emptyMap()
+
+                    val suppliedPin = headers["x-owl-pin"] ?: queryParams["pin"] ?: ""
+                    if (!constantTimeEquals(activePin, suppliedPin)) {
+                        writeJsonResponse(output, 401, "Unauthorized", """{"error":"unauthorized"}""", keepAlive = false)
+                        break
+                    }
+
+                    val viewerId = headers["x-owl-viewer-id"]?.takeIf { it.isNotBlank() } ?: viewerIp
+                    if (!tryAcquireOrRefreshViewer(viewerId, viewerIp)) {
+                        writeJsonResponse(
+                            output,
+                            429,
+                            "Too Many Requests",
+                            """{"error":"max_viewers_reached","maxViewers":$MAX_CONCURRENT_VIEWERS}""",
+                            keepAlive = false
+                        )
+                        break
+                    }
+
+                    val shouldClose = when {
+                        method == "GET" && path == "/frame" -> {
+                            handleGetFrame(queryParams, output, keepAlive = !wantsClose)
+                            wantsClose
+                        }
+
+                        method == "POST" && path == "/command" -> {
+                            handlePostCommand(viewerId, headers, input, output, keepAlive = !wantsClose)
+                        }
+
+                        else -> {
+                            writeJsonResponse(output, 404, "Not Found", """{"error":"not_found"}""", keepAlive = false)
+                            true
+                        }
+                    }
+
+                    if (shouldClose) break
                 }
             }
         } catch (_: Exception) {
@@ -282,7 +301,11 @@ class LocalHttpStreamServer(
         }
     }
 
-    private fun handleGetFrame(queryParams: Map<String, String>, output: OutputStream) {
+    private fun handleGetFrame(
+        queryParams: Map<String, String>,
+        output: OutputStream,
+        keepAlive: Boolean
+    ) {
         val afterSeq = queryParams["afterSeq"]?.toLongOrNull() ?: 0L
         val waitParam = queryParams["wait"]
         val shouldWait = waitParam == "1" || waitParam.equals("true", ignoreCase = true)
@@ -305,10 +328,16 @@ class LocalHttpStreamServer(
             }
         }
 
+        val connHeader = if (keepAlive) {
+            "Connection: keep-alive\r\nKeep-Alive: timeout=10\r\n"
+        } else {
+            "Connection: close\r\n"
+        }
+
         val ready = frame
         if (ready == null || ready.seq <= afterSeq) {
             val noContent = "HTTP/1.1 204 No Content\r\n" +
-                "Connection: close\r\n" +
+                connHeader +
                 "Cache-Control: no-store\r\n" +
                 "\r\n"
             output.write(noContent.toByteArray(StandardCharsets.US_ASCII))
@@ -318,11 +347,11 @@ class LocalHttpStreamServer(
 
         val tempHeader = ready.tempC?.let { String.format(Locale.US, "%.1f", it) } ?: ""
         val fpsHeader = String.format(Locale.US, "%.1f", currentFps)
-        val headerText = StringBuilder(256)
+        val headerText = StringBuilder(288)
             .append("HTTP/1.1 200 OK\r\n")
             .append("Content-Type: image/jpeg\r\n")
             .append("Content-Length: ").append(ready.jpegBytes.size).append("\r\n")
-            .append("Connection: close\r\n")
+            .append(connHeader)
             .append("Cache-Control: no-store\r\n")
             .append("X-Owl-Seq: ").append(ready.seq).append("\r\n")
             .append("X-Owl-Battery: ").append(ready.battery).append("\r\n")
@@ -343,8 +372,9 @@ class LocalHttpStreamServer(
         viewerId: String,
         headers: Map<String, String>,
         input: InputStream,
-        output: OutputStream
-    ) {
+        output: OutputStream,
+        keepAlive: Boolean
+    ): Boolean {
         val contentLength = headers["content-length"]?.toIntOrNull()?.coerceIn(0, MAX_COMMAND_BODY_BYTES) ?: 0
         val bodyBytes = ByteArray(contentLength)
         var readTotal = 0
@@ -355,16 +385,25 @@ class LocalHttpStreamServer(
         }
         val body = String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8)
         val command = parseCommandJson(body)
-        when (command) {
+        return when (command) {
             is Command.Disconnect -> {
                 activeViewers.remove(viewerId)
                 pruneAndNotifyViewers(System.currentTimeMillis())
+                writeJsonResponse(output, 200, "OK", """{"ok":true}""", keepAlive = false)
+                true
             }
 
-            null -> Unit
-            else -> listener?.onCommand(command)
+            null -> {
+                writeJsonResponse(output, 200, "OK", """{"ok":true}""", keepAlive = keepAlive)
+                !keepAlive
+            }
+
+            else -> {
+                listener?.onCommand(command)
+                writeJsonResponse(output, 200, "OK", """{"ok":true}""", keepAlive = keepAlive)
+                !keepAlive
+            }
         }
-        writeJsonResponse(output, 200, "OK", """{"ok":true}""")
     }
 
     private fun tryAcquireOrRefreshViewer(viewerId: String, ip: String): Boolean {
@@ -393,12 +432,23 @@ class LocalHttpStreamServer(
         }
     }
 
-    private fun writeJsonResponse(output: OutputStream, statusCode: Int, reason: String, json: String) {
+    private fun writeJsonResponse(
+        output: OutputStream,
+        statusCode: Int,
+        reason: String,
+        json: String,
+        keepAlive: Boolean = false
+    ) {
         val body = json.toByteArray(StandardCharsets.UTF_8)
+        val connHeader = if (keepAlive) {
+            "Connection: keep-alive\r\nKeep-Alive: timeout=10\r\n"
+        } else {
+            "Connection: close\r\n"
+        }
         val header = "HTTP/1.1 $statusCode $reason\r\n" +
             "Content-Type: application/json\r\n" +
             "Content-Length: ${body.size}\r\n" +
-            "Connection: close\r\n" +
+            connHeader +
             "Cache-Control: no-store\r\n" +
             "\r\n"
         output.write(header.toByteArray(StandardCharsets.US_ASCII))
@@ -429,7 +479,7 @@ class LocalHttpStreamServer(
 
     companion object {
         private const val LONG_POLL_TIMEOUT_MS = 2_500L
-        private const val CLIENT_SO_TIMEOUT_MS = 5_000
+        private const val CLIENT_SO_TIMEOUT_MS = 10_000
         const val MAX_CONCURRENT_VIEWERS = 5
         private const val VIEWER_EXPIRY_MS = 15_000L
         private const val VIEWER_PRUNE_INTERVAL_MS = 2_000L

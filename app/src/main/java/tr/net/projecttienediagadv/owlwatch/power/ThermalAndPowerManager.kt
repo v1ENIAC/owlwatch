@@ -5,6 +5,7 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.PowerManager
@@ -60,7 +61,11 @@ class ThermalAndPowerManager(private val context: Context) {
     private val powerManager: PowerManager? =
         context.getSystemService(Context.POWER_SERVICE) as? PowerManager
 
+    private val wifiManager: WifiManager? =
+        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+
     private var wakeLock: PowerManager.WakeLock? = null
+    private var wifiLock: WifiManager.WifiLock? = null
     private var thermalExecutor: Executor? = null
     private var api29Listener: Any? = null
     private var api28BatteryReceiver: BroadcastReceiver? = null
@@ -175,13 +180,35 @@ class ThermalAndPowerManager(private val context: Context) {
                 }.also { wakeLock = it }
 
                 wl.acquire(safeTimeout)
+                acquireWifiLockLocked()
                 true
             }.getOrDefault(false)
         }
     }
 
+    private fun acquireWifiLockLocked() {
+        val wm = wifiManager ?: return
+        runCatching {
+            val existing = wifiLock
+            val lockToUse = existing ?: run {
+                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
+                } else {
+                    @Suppress("DEPRECATION")
+                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
+                }
+                wm.createWifiLock(mode, WIFI_LOCK_TAG).apply {
+                    setReferenceCounted(false)
+                }.also { wifiLock = it }
+            }
+            if (!lockToUse.isHeld) {
+                lockToUse.acquire()
+            }
+        }
+    }
+
     /**
-     * Edinilmiş `PARTIAL_WAKE_LOCK` kilidini güvenli biçimde serbest bırakır.
+     * Edinilmiş `PARTIAL_WAKE_LOCK` ve `WifiLock` kilitlerini güvenli biçimde serbest bırakır.
      */
     fun releasePartialWakeLock() {
         synchronized(lock) {
@@ -190,6 +217,12 @@ class ThermalAndPowerManager(private val context: Context) {
                 runCatching { wl.release() }
             }
             wakeLock = null
+
+            val wfl = wifiLock
+            if (wfl != null && wfl.isHeld) {
+                runCatching { wfl.release() }
+            }
+            wifiLock = null
         }
     }
 
@@ -232,6 +265,7 @@ class ThermalAndPowerManager(private val context: Context) {
 
     companion object {
         const val WAKE_LOCK_TAG = "Owlwatch:BroadcasterPartialWakeLock"
+        const val WIFI_LOCK_TAG = "Owlwatch:BroadcasterWifiLock"
         const val MIN_WAKE_LOCK_TIMEOUT_MS = 30_000L
         const val DEFAULT_WAKE_LOCK_TIMEOUT_MS = 2 * 60 * 60 * 1000L // 2 saat
         const val MAX_WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L // 4 saat üst güvenlik sınırı
