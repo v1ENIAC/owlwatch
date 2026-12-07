@@ -210,7 +210,7 @@
     <string name="bt_open_system_settings">Sistem Bluetooth Ayarları</string>
     <string name="bt_pairing_requested">%1$s ile eşleştirme isteği gönderildi.</string>
     <string name="bt_permission_needed">Bluetooth erişim/tarama izni gereklidir.</string>
-    <string name="bt_adapter_disabled">Bluetooth kapalı. Lütfen Bluetooth'u açın.</string>
+    <string name="bt_adapter_disabled">Bluetooth kapalı. Lütfen Bluetooth bağlantısını açın.</string>
     <string name="bt_selected_device_none">Seçili cihaz yok</string>
     <string name="bt_selected_device_format">Seçili cihaz: %1$s</string>
     <string name="bt_target_all_paired">Tüm eşli cihazlara açık</string>
