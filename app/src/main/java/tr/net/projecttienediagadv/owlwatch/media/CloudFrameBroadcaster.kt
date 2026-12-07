@@ -34,16 +34,13 @@ import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.abs
 
 /**
- * Ekran kapalı `ForegroundService` uyumlu, önizlemesiz `Camera2` + `ImageReader(YUV_420_888)` tabanlı
- * CGNAT uyumlu canlı bulut yayıncısı.
+ * Ekran kapalı `ForegroundService` uyumlu, yüksek FPS / düşük gecikmeli `Camera2` +
+ * `ImageReader(YUV_420_888)` tabanlı CGNAT uyumlu canlı bulut yayıncısı.
  *
- * - Tüm Android 9–15 Camera2 HAL'lerinde (Samsung/Xiaomi/MediaTek) %100 desteklenen
- *   `ImageFormat.YUV_420_888` yüzeyini tekrarlayan önizleme hedefi olarak kullanır.
- * - Stride-uyumlu NV21 dönüşümü + `YuvImage.compressToJpeg` ile arka planda (`Dispatchers.IO`)
- *   512 KB tavanını aşmayacak şekilde JPEG sıkıştırır.
- * - `useFrontCamera` ile ön (`LENS_FACING_FRONT`) veya arka (`LENS_FACING_BACK`) kamera desteği;
- *   flaş donanımı olmayan ön kamerada `setTorchEnabled` güvenli no-op kalır.
- * - Kuyruk birikmesini önlemek için yalnızca en son yakalanan kareyi tutar (`AtomicReference`).
+ * - Tüm Android 9–15 Camera2 HAL'lerinde desteklenen `ImageFormat.YUV_420_888` yüzeyini kullanır.
+ * - NV21 dönüşümünde hızlı yığın kopyalama (interleaved VU fast-path) + stride-güvenli fallback uygular.
+ * - 2 paralel (pipelined) `Dispatchers.IO` yükleme işçisi + `X-Owl-Client-Seq` monotonik sıra numarası
+ *   + yapay gecikmesiz sürekli akış + RTT'ye göre adaptif JPEG kalitesi ile akıcı uzaktan yayın sağlar.
  */
 class CloudFrameBroadcaster(
     private val context: Context,
@@ -64,6 +61,8 @@ class CloudFrameBroadcaster(
     private val running = AtomicBoolean(false)
     private val latestYuvFrame = AtomicReference<RawYuvFrame?>(null)
     private val lastCapturedAtMs = AtomicLong(0L)
+    private val clientSeqCounter = AtomicLong(0L)
+    private val lastRttMs = AtomicLong(0L)
     private val lock = Any()
 
     @Volatile
@@ -87,7 +86,7 @@ class CloudFrameBroadcaster(
     private var captureSession: CameraCaptureSession? = null
     private var imageReader: ImageReader? = null
     private var uploadScope: CoroutineScope? = null
-    private var uploadJob: Job? = null
+    private val uploadJobs = mutableListOf<Job>()
 
     @SuppressLint("MissingPermission")
     fun start(
@@ -105,6 +104,8 @@ class CloudFrameBroadcaster(
         hasFlashUnit = false
         latestYuvFrame.set(null)
         lastCapturedAtMs.set(0L)
+        clientSeqCounter.set(0L)
+        lastRttMs.set(0L)
 
         val thread = HandlerThread("OwlwatchCloudCamera").apply { start() }
         val handler = Handler(thread.looper)
@@ -112,7 +113,7 @@ class CloudFrameBroadcaster(
         cameraHandler = handler
 
         openCameraOnHandler(handler)
-        startUploadLoop()
+        startUploadWorkers()
     }
 
     /**
@@ -135,8 +136,12 @@ class CloudFrameBroadcaster(
         flashEnabled = false
         hasFlashUnit = false
 
-        uploadJob?.cancel()
-        uploadJob = null
+        synchronized(lock) {
+            for (job in uploadJobs) {
+                job.cancel()
+            }
+            uploadJobs.clear()
+        }
         uploadScope?.cancel()
         uploadScope = null
 
@@ -248,7 +253,6 @@ class CloudFrameBroadcaster(
                 try {
                     val nowMs = SystemClock.elapsedRealtime()
                     val prevMs = lastCapturedAtMs.get()
-                    // Önceki kare tüketildiyse ve asgari yakalama aralığı geçtiyse NV21 kopyala.
                     if (latestYuvFrame.get() == null && (nowMs - prevMs) >= MIN_CAPTURE_INTERVAL_MS) {
                         val nv21 = yuv420888ToNv21(image)
                         if (nv21 != null) {
@@ -337,76 +341,84 @@ class CloudFrameBroadcaster(
         }
     }
 
-    private fun startUploadLoop() {
+    private fun startUploadWorkers() {
         val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         uploadScope = scope
-        uploadJob = scope.launch {
-            var targetIntervalMs = 250L // ~4 FPS başlangıç
-            var consecutiveErrors = 0
-
-            while (isActive && running.get()) {
-                val rawFrame = latestYuvFrame.getAndSet(null)
-                if (rawFrame == null) {
-                    delay(40L)
-                    continue
+        synchronized(lock) {
+            uploadJobs.clear()
+            repeat(UPLOAD_WORKER_COUNT) {
+                val job = scope.launch {
+                    runUploadWorkerLoop()
                 }
+                uploadJobs.add(job)
+            }
+        }
+    }
 
-                val jpegBytes = compressNv21ToJpeg(rawFrame, activeSpec.jpegQuality)
-                if (jpegBytes == null) {
-                    delay(40L)
-                    continue
-                }
+    private suspend fun runUploadWorkerLoop() {
+        var consecutiveErrors = 0
 
-                val telemetry = runCatching { batteryMonitor.readCurrentTelemetry() }.getOrNull()
-                try {
-                    val result = client.pushFrame(
-                        token = activeToken,
-                        jpegBytes = jpegBytes,
-                        battery = telemetry?.levelPercent ?: -1,
-                        isCharging = telemetry?.isCharging ?: false,
-                        tempC = telemetry?.temperatureCelsius,
-                        flashOn = hasFlashUnit && flashEnabled,
-                        mode = activeSpec.preset
-                    )
-                    consecutiveErrors = 0
-                    listener.onFramePushed(result.seq, result.rttMs, hasFlashUnit && flashEnabled, activeSpec.preset)
+        while (running.get()) {
+            val rawFrame = latestYuvFrame.getAndSet(null)
+            if (rawFrame == null) {
+                delay(IDLE_POLL_MS)
+                continue
+            }
 
-                    // Piggyback komutları işle
-                    for (cmd in result.commands) {
-                        when (cmd) {
-                            is RemoteCommand.FlashCommand -> {
-                                setTorchEnabled(cmd.enabled)
-                            }
-                            is RemoteCommand.QualityCommand -> {
-                                switchQualityPreset(cmd.preset)
-                            }
-                            is RemoteCommand.DisconnectCommand -> {
+            val spec = activeSpec
+            val adaptiveQuality = if (lastRttMs.get() > HIGH_RTT_THRESHOLD_MS) {
+                (spec.jpegQuality - 10).coerceAtLeast(MIN_ADAPTIVE_JPEG_QUALITY)
+            } else {
+                spec.jpegQuality
+            }
+            val jpegBytes = compressNv21ToJpeg(rawFrame, adaptiveQuality)
+            if (jpegBytes == null) {
+                delay(IDLE_POLL_MS)
+                continue
+            }
+
+            val clientSeq = clientSeqCounter.incrementAndGet()
+            val telemetry = runCatching { batteryMonitor.readCurrentTelemetry() }.getOrNull()
+            try {
+                val result = client.pushFrame(
+                    token = activeToken,
+                    jpegBytes = jpegBytes,
+                    battery = telemetry?.levelPercent ?: -1,
+                    isCharging = telemetry?.isCharging ?: false,
+                    tempC = telemetry?.temperatureCelsius,
+                    flashOn = hasFlashUnit && flashEnabled,
+                    mode = spec.preset,
+                    clientSeq = clientSeq
+                )
+                consecutiveErrors = 0
+                lastRttMs.set(result.rttMs)
+                listener.onFramePushed(result.seq, result.rttMs, hasFlashUnit && flashEnabled, spec.preset)
+
+                for (cmd in result.commands) {
+                    when (cmd) {
+                        is RemoteCommand.FlashCommand -> setTorchEnabled(cmd.enabled)
+                        is RemoteCommand.QualityCommand -> switchQualityPreset(cmd.preset)
+                        is RemoteCommand.DisconnectCommand -> {
+                            if (running.get()) {
                                 listener.onRemoteDisconnect()
                                 stop()
-                                return@launch
                             }
+                            return
                         }
                     }
-
-                    // Ağ RTT'sine göre adaptif 2–6 FPS pacing (170 ms .. 500 ms)
-                    targetIntervalMs = when {
-                        result.rttMs < 120L -> 170L // ~6 FPS
-                        result.rttMs < 250L -> 250L // ~4 FPS
-                        result.rttMs < 450L -> 360L // ~2.8 FPS
-                        else -> 500L // ~2 FPS
-                    }
-                    delay(targetIntervalMs)
-                } catch (sec: SecurityException) {
+                }
+            } catch (sec: SecurityException) {
+                if (running.get()) {
                     listener.onError(sec.message ?: "Cihaz yetkilendirmesi iptal edildi.", fatal = true)
                     stop()
-                    return@launch
-                } catch (err: Exception) {
-                    consecutiveErrors++
-                    if (consecutiveErrors == 1 || consecutiveErrors % 5 == 0) {
-                        listener.onError("Ağ yükleme gecikmesi: ${err.message ?: "yeniden deneniyor"}", fatal = false)
-                    }
-                    delay((500L * consecutiveErrors.coerceAtMost(6)))
                 }
+                return
+            } catch (err: Exception) {
+                consecutiveErrors++
+                if (consecutiveErrors == 1 || consecutiveErrors % 5 == 0) {
+                    listener.onError("Ağ yükleme gecikmesi: ${err.message ?: "yeniden deneniyor"}", fatal = false)
+                }
+                delay((350L * consecutiveErrors.coerceAtMost(6)))
             }
         }
     }
@@ -415,8 +427,8 @@ class CloudFrameBroadcaster(
         return runCatching {
             val yuvImage = YuvImage(frame.nv21, ImageFormat.NV21, frame.width, frame.height, null)
             val rect = Rect(0, 0, frame.width, frame.height)
-            var quality = initialQuality.coerceIn(40, 90)
-            val baos = ByteArrayOutputStream(64 * 1024)
+            var quality = initialQuality.coerceIn(36, 90)
+            val baos = ByteArrayOutputStream(48 * 1024)
 
             while (quality >= 36) {
                 baos.reset()
@@ -425,7 +437,7 @@ class CloudFrameBroadcaster(
                 if (bytes.size <= CloudPairAndStreamClient.MAX_FRAME_BYTES) {
                     return@runCatching bytes
                 }
-                quality -= 16
+                quality -= 14
             }
             null
         }.getOrNull()
@@ -463,10 +475,15 @@ class CloudFrameBroadcaster(
     }
 
     companion object {
-        private const val MIN_CAPTURE_INTERVAL_MS = 140L
-        private val SPEC_SD = QualitySpec("sd", 640, 480, 72)
-        private val SPEC_HD = QualitySpec("hd", 1280, 720, 76)
-        private val SPEC_FHD = QualitySpec("fhd", 1920, 1080, 78)
+        private const val MIN_CAPTURE_INTERVAL_MS = 33L
+        private const val IDLE_POLL_MS = 12L
+        private const val UPLOAD_WORKER_COUNT = 2
+        private const val HIGH_RTT_THRESHOLD_MS = 180L
+        private const val MIN_ADAPTIVE_JPEG_QUALITY = 42
+
+        private val SPEC_SD = QualitySpec("sd", 640, 360, 54)
+        private val SPEC_HD = QualitySpec("hd", 960, 540, 60)
+        private val SPEC_FHD = QualitySpec("fhd", 1280, 720, 68)
 
         private fun resolveQualitySpec(preset: String): QualitySpec = when (preset.lowercase().trim()) {
             "sd" -> SPEC_SD
@@ -475,8 +492,10 @@ class CloudFrameBroadcaster(
         }
 
         /**
-         * `ImageFormat.YUV_420_888` karesini tüm Android HAL rowStride/pixelStride düzenleriyle
-         * uyumlu biçimde sıkı sınır kontrollü NV21 (`YYYY...VUVU...`) dizisine dönüştürür.
+         * `ImageFormat.YUV_420_888` karesini NV21 (`YYYY...VUVU...`) dizisine dönüştürür.
+         * Standart interleaved VU (`pixelStride == 2`, `rowStride == width`) düzlemlerinde
+         * ~1 ms yığın kopyalama (bulk fast-path) kullanır; diğer tüm HAL düzenlerinde
+         * sınır kontrollü satır/piksel döngüsüne güvenli geri dönüş yapar.
          */
         internal fun yuv420888ToNv21(image: Image): ByteArray? {
             if (image.format != ImageFormat.YUV_420_888) return null
@@ -531,6 +550,20 @@ class CloudFrameBroadcaster(
             val uLimit = uBuf.limit()
             val vLimit = vBuf.limit()
 
+            // Fast-path: interleaved VU (NV21) yığın kopyalama
+            if (vPixelStride == 2 && uPixelStride == 2 &&
+                vRowStride == width && uRowStride == width &&
+                uvSize >= 2 &&
+                vLimit >= uvSize - 1 && uLimit >= uvSize - 1 &&
+                vBuf.get(1) == uBuf.get(0)
+            ) {
+                vBuf.position(0)
+                vBuf.get(nv21, ySize, uvSize - 1)
+                nv21[ySize + uvSize - 1] = uBuf.get(uvSize - 2)
+                return nv21
+            }
+
+            // Stride-güvenli fallback döngüsü (NV12 / planar / padded HAL)
             val chromaHeight = height / 2
             val chromaWidth = width / 2
             for (row in 0 until chromaHeight) {

@@ -11,9 +11,10 @@ import javax.net.ssl.HttpsURLConnection
  *
  * - Yalnızca HTTPS ve izinli TieneDiaga alan adlarına (`projecttienediagadv.net.tr`,
  *   `oracle-staging.projecttienediagadv.net.tr`) bağlanır.
+ * - HTTP/1.1 Keep-Alive bağlantı havuzu kullanarak kare başına TCP+TLS el sıkışmasını ortadan kaldırır.
  * - `POST /api/owlwatch/pair/claim` ile 6 haneli tek kullanımlık kodu tüketip cihaz Bearer jetonu alır.
- * - `POST /api/owlwatch/stream/frame` ile JPEG kare + telemetri başlıklarını gönderir ve piggyback
- *   dönen uzaktan komutları ([RemoteCommand]) ayrıştırır.
+ * - `POST /api/owlwatch/stream/frame` ile JPEG kare + telemetri + `X-Owl-Client-Seq` başlıklarını
+ *   gönderir ve piggyback dönen uzaktan komutları ([RemoteCommand]) ayrıştırır.
  */
 class CloudPairAndStreamClient(
     private val baseOrigin: String = DEFAULT_BASE_ORIGIN,
@@ -66,13 +67,15 @@ class CloudPairAndStreamClient(
                 throw IOException("Eşleştirme başarısız (HTTP $status): ${extractErrorCode(bodyText)}")
             }
             parsePairClaimResponse(bodyText)
-        } finally {
-            conn.disconnect()
+        } catch (t: Throwable) {
+            runCatching { conn.disconnect() }
+            throw t
         }
     }
 
     /**
-     * Yakalanan JPEG kareyi telemetri başlıklarıyla sunucuya gönderir ve piggyback komutları döner.
+     * Yakalanan JPEG kareyi Keep-Alive bağlantısı üzerinden telemetri ve `X-Owl-Client-Seq`
+     * başlıklarıyla sunucuya gönderir; piggyback komutları döner.
      */
     fun pushFrame(
         token: String,
@@ -81,7 +84,8 @@ class CloudPairAndStreamClient(
         isCharging: Boolean,
         tempC: Float?,
         flashOn: Boolean,
-        mode: String = "remote"
+        mode: String = "remote",
+        clientSeq: Long = 0L
     ): FramePushResult {
         require(token.isNotBlank()) { "Cihaz Bearer jetonu boş olamaz." }
         require(jpegBytes.size in 4..MAX_FRAME_BYTES) {
@@ -94,6 +98,9 @@ class CloudPairAndStreamClient(
         val conn = openSecurePost(endpoint, "image/jpeg")
         for ((headerName, headerValue) in buildAuthHeaders(token)) {
             conn.setRequestProperty(headerName, headerValue)
+        }
+        if (clientSeq > 0L) {
+            conn.setRequestProperty(HEADER_CLIENT_SEQ, clientSeq.toString())
         }
         conn.setRequestProperty("X-Owl-Battery", battery.coerceIn(-1, 100).toString())
         conn.setRequestProperty("X-Owl-Charging", if (isCharging) "1" else "0")
@@ -117,8 +124,9 @@ class CloudPairAndStreamClient(
             }
             val rttMs = ((System.nanoTime() - startedNs) / 1_000_000L).coerceAtLeast(1L)
             parseFramePushResponse(bodyText, rttMs)
-        } finally {
-            conn.disconnect()
+        } catch (t: Throwable) {
+            runCatching { conn.disconnect() }
+            throw t
         }
     }
 
@@ -132,6 +140,7 @@ class CloudPairAndStreamClient(
         conn.useCaches = false
         conn.connectTimeout = connectTimeoutMs
         conn.readTimeout = readTimeoutMs
+        conn.setRequestProperty("Connection", "keep-alive")
         conn.setRequestProperty("Content-Type", contentType)
         conn.setRequestProperty("Accept", "application/json")
         return conn
@@ -144,6 +153,7 @@ class CloudPairAndStreamClient(
         const val MAX_FRAME_BYTES = 512 * 1024
         const val HEADER_OWL_TOKEN = "X-Owl-Token"
         const val HEADER_AUTHORIZATION = "Authorization"
+        const val HEADER_CLIENT_SEQ = "X-Owl-Client-Seq"
 
         val ALLOWED_HOSTS: Set<String> = setOf(
             "projecttienediagadv.net.tr",
