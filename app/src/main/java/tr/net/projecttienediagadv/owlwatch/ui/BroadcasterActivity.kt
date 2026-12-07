@@ -19,6 +19,7 @@ import android.graphics.Rect
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -88,6 +89,7 @@ class BroadcasterActivity : AppCompatActivity() {
     private var activeRemotePort: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT
     private var remoteEndpoint: String = ""
     private var isBroadcasting: Boolean = false
+    private var savedWindowBrightness: Float = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 
     private val connectedViewerRows = mutableListOf<ConnectedViewerRow>()
 
@@ -231,6 +233,7 @@ class BroadcasterActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        restoreWindowBrightness()
         cloudFrameBroadcaster?.stop()
         cloudFrameBroadcaster = null
         localHttpStreamServer?.stop()
@@ -754,6 +757,10 @@ class BroadcasterActivity : AppCompatActivity() {
                     useFrontCamera = useFrontCamera,
                     localFrameSink = { bytes, bat, chg, temp, flash, mode ->
                         localServer.publishFrame(bytes, bat, chg, temp, flash, mode)
+                    },
+                    hasActiveConsumers = {
+                        (localHttpStreamServer?.getActiveViewerCount() ?: 0) > 0 ||
+                            (btRfcommServer?.getActiveViewerCount() ?: 0) > 0
                     }
                 )
             }
@@ -783,6 +790,10 @@ class BroadcasterActivity : AppCompatActivity() {
                             { bytes, bat, chg, temp, flash, mode ->
                                 srv.publishFrame(bytes, bat, chg, temp, flash, mode)
                             }
+                        },
+                        hasActiveConsumers = {
+                            (localHttpStreamServer?.getActiveViewerCount() ?: 0) > 0 ||
+                                (btRfcommServer?.getActiveViewerCount() ?: 0) > 0
                         }
                     )
                 }
@@ -857,12 +868,17 @@ class BroadcasterActivity : AppCompatActivity() {
                     useFrontCamera = useFrontCamera,
                     localFrameSink = { bytes, bat, chg, temp, flash, mode ->
                         btServer.publishFrame(bytes, bat, chg, temp, flash, mode)
+                    },
+                    hasActiveConsumers = {
+                        (localHttpStreamServer?.getActiveViewerCount() ?: 0) > 0 ||
+                            (btRfcommServer?.getActiveViewerCount() ?: 0) > 0
                     }
                 )
             }
         }
 
         isBroadcasting = true
+        applyMinimumBroadcastBrightness()
         binding.tvActiveModeBadge.text = resolveModeShortName()
         binding.tvActiveCamBadge.setText(if (useFrontCamera) R.string.camera_front else R.string.camera_rear)
         binding.tvActiveStreamStats.text = getString(R.string.broadcaster_status_live, resolveModeLabel())
@@ -870,7 +886,25 @@ class BroadcasterActivity : AppCompatActivity() {
         renderStage()
     }
 
+    private fun applyMinimumBroadcastBrightness() {
+        runCatching {
+            val lp = window.attributes
+            savedWindowBrightness = lp.screenBrightness
+            lp.screenBrightness = 0.01f
+            window.attributes = lp
+        }
+    }
+
+    private fun restoreWindowBrightness() {
+        runCatching {
+            val lp = window.attributes
+            lp.screenBrightness = savedWindowBrightness
+            window.attributes = lp
+        }
+    }
+
     private fun stopBroadcasting() {
+        restoreWindowBrightness()
         cloudFrameBroadcaster?.stop()
         cloudFrameBroadcaster = null
         localHttpStreamServer?.stop()

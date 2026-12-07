@@ -141,8 +141,12 @@ class HttpStreamViewerClient(
         if (host.contains(':')) "[$host]:$port" else "$host:$port"
 
     private fun runPollLoop() {
+        runCatching {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE)
+        }
         var consecutiveErrors = 0
         val hostHeader = formatHostHeader()
+        val lineBuffer = ByteArrayOutputStream(128)
         var persistentSocket: Socket? = null
         var persistentInput: BufferedInputStream? = null
         var persistentOutput: OutputStream? = null
@@ -171,7 +175,7 @@ class HttpStreamViewerClient(
                         fresh.soTimeout = POLL_SO_TIMEOUT_MS
                         fresh.connect(InetSocketAddress(host, port), CONNECT_TIMEOUT_MS)
                         persistentSocket = fresh
-                        persistentInput = BufferedInputStream(fresh.getInputStream())
+                        persistentInput = BufferedInputStream(fresh.getInputStream(), SOCKET_READ_BUFFER_BYTES)
                         persistentOutput = fresh.getOutputStream()
                     }
 
@@ -191,13 +195,13 @@ class HttpStreamViewerClient(
                     output.write(req.toByteArray(StandardCharsets.US_ASCII))
                     output.flush()
 
-                    val statusLine = readAsciiLine(input) ?: throw EOFException("Sunucu bağlantıyı kapattı")
+                    val statusLine = readAsciiLine(input, lineBuffer) ?: throw EOFException("Sunucu bağlantıyı kapattı")
                     val statusCode = parseStatusCode(statusLine)
 
                     val headers = HashMap<String, String>()
                     var headerCount = 0
                     while (headerCount < MAX_HEADERS) {
-                        val line = readAsciiLine(input) ?: break
+                        val line = readAsciiLine(input, lineBuffer) ?: break
                         if (line.isEmpty()) break
                         val colon = line.indexOf(':')
                         if (colon > 0) {
@@ -308,8 +312,8 @@ class HttpStreamViewerClient(
                 out.write(payload)
                 out.flush()
 
-                val input = BufferedInputStream(s.getInputStream())
-                readAsciiLine(input)
+                val input = BufferedInputStream(s.getInputStream(), 1024)
+                readAsciiLine(input, ByteArrayOutputStream(128))
             }
         }
     }
@@ -323,8 +327,8 @@ class HttpStreamViewerClient(
         }
     }
 
-    private fun readAsciiLine(input: InputStream): String? {
-        val baos = ByteArrayOutputStream(128)
+    private fun readAsciiLine(input: InputStream, baos: ByteArrayOutputStream): String? {
+        baos.reset()
         var prev = -1
         var count = 0
         while (count < MAX_LINE_BYTES) {
@@ -356,6 +360,7 @@ class HttpStreamViewerClient(
         private const val MAX_HEADERS = 48
         private const val MAX_LINE_BYTES = 2048
         private const val MAX_FRAME_BYTES = 4_000_000
+        private const val SOCKET_READ_BUFFER_BYTES = 32 * 1024
 
         private val PREFIX_OWLWATCH_REGEX = Regex("""(?i)^\s*owlwatch\s*:\s*""")
         private val PREFIX_SCHEME_REGEX = Regex("""(?i)^https?://""")

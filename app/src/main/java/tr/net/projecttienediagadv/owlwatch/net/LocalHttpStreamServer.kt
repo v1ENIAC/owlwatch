@@ -86,6 +86,15 @@ class LocalHttpStreamServer(
 
     fun isRunning(): Boolean = running.get()
 
+    fun getActiveViewerCount(): Int {
+        if (!running.get()) return 0
+        val cutoff = System.currentTimeMillis() - VIEWER_EXPIRY_MS
+        return synchronized(activeViewers) {
+            activeViewers.entries.removeIf { it.value.lastSeenMs < cutoff }
+            activeViewers.size
+        }
+    }
+
     /**
      * Belirtilen TCP portunda PIN korumalı HTTP/1.1 akış sunucusunu başlatır.
      */

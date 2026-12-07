@@ -84,6 +84,12 @@ class CloudFrameBroadcaster(
     private var activeLocalFrameSink: ((ByteArray, Int, Boolean, Float?, Boolean, String) -> Unit)? = null
 
     @Volatile
+    private var activeHasConsumers: (() -> Boolean)? = null
+
+    private val nv21Pool = arrayOfNulls<ByteArray>(2)
+    private var nv21PoolIdx: Int = 0
+
+    @Volatile
     private var cachedBattery: Int = -1
 
     @Volatile
@@ -108,7 +114,8 @@ class CloudFrameBroadcaster(
         deviceBearerToken: String? = null,
         initialPreset: String = "hd",
         useFrontCamera: Boolean = false,
-        localFrameSink: ((jpegBytes: ByteArray, battery: Int, isCharging: Boolean, tempC: Float?, flashOn: Boolean, mode: String) -> Unit)? = null
+        localFrameSink: ((jpegBytes: ByteArray, battery: Int, isCharging: Boolean, tempC: Float?, flashOn: Boolean, mode: String) -> Unit)? = null,
+        hasActiveConsumers: (() -> Boolean)? = null
     ) {
         val normalizedToken = deviceBearerToken?.trim().orEmpty()
         require(normalizedToken.isNotEmpty() || localFrameSink != null) {
@@ -118,6 +125,7 @@ class CloudFrameBroadcaster(
 
         activeToken = normalizedToken
         activeLocalFrameSink = localFrameSink
+        activeHasConsumers = hasActiveConsumers
         activeSpec = resolveQualitySpec(initialPreset)
         activeUseFrontCamera = useFrontCamera
         flashEnabled = false
@@ -162,6 +170,10 @@ class CloudFrameBroadcaster(
         if (!running.getAndSet(false)) return
         latestYuvFrame.set(null)
         activeLocalFrameSink = null
+        activeHasConsumers = null
+        nv21Pool[0] = null
+        nv21Pool[1] = null
+        nv21PoolIdx = 0
         flashEnabled = false
         hasFlashUnit = false
 
@@ -282,9 +294,13 @@ class CloudFrameBroadcaster(
                 try {
                     val nowMs = SystemClock.elapsedRealtime()
                     val prevMs = lastCapturedAtMs.get()
-                    if (latestYuvFrame.get() == null && (nowMs - prevMs) >= MIN_CAPTURE_INTERVAL_MS) {
-                        val nv21 = yuv420888ToNv21(image)
+                    val effectiveCaptureIntervalMs = computeEffectiveCaptureIntervalMs()
+                    if (latestYuvFrame.get() == null && (nowMs - prevMs) >= effectiveCaptureIntervalMs) {
+                        val slot = nv21PoolIdx
+                        val nv21 = yuv420888ToNv21(image, nv21Pool[slot])
                         if (nv21 != null) {
+                            nv21Pool[slot] = nv21
+                            nv21PoolIdx = (slot + 1) and 1
                             lastCapturedAtMs.set(nowMs)
                             latestYuvFrame.set(RawYuvFrame(nv21, image.width, image.height))
                         }
@@ -404,7 +420,30 @@ class CloudFrameBroadcaster(
         }
     }
 
+    private fun computeEffectiveCaptureIntervalMs(): Long {
+        val consumersCheck = activeHasConsumers
+        if (activeToken.isEmpty() && consumersCheck != null && !consumersCheck.invoke()) {
+            return IDLE_STANDBY_INTERVAL_MS
+        }
+        val tempC = cachedTempC
+        return when {
+            tempC != null && tempC >= 46f -> {
+                if (flashEnabled) setTorchEnabled(false)
+                160L
+            }
+
+            tempC != null && tempC >= 43f -> {
+                if (flashEnabled) setTorchEnabled(false)
+                70L
+            }
+
+            tempC != null && tempC >= 40f -> 45L
+            else -> MIN_CAPTURE_INTERVAL_MS
+        }
+    }
+
     private suspend fun runLocalOnlyWorkerLoop() {
+        val jpegBuffer = ByteArrayOutputStream(64 * 1024)
         while (running.get()) {
             val rawFrame = latestYuvFrame.getAndSet(null)
             if (rawFrame == null) {
@@ -413,7 +452,7 @@ class CloudFrameBroadcaster(
             }
 
             val spec = activeSpec
-            val jpegBytes = compressNv21ToJpeg(rawFrame, spec.jpegQuality)
+            val jpegBytes = compressNv21ToJpeg(rawFrame, spec.jpegQuality, jpegBuffer)
             if (jpegBytes == null) {
                 delay(IDLE_POLL_MS)
                 continue
@@ -436,6 +475,7 @@ class CloudFrameBroadcaster(
 
     private suspend fun runUploadWorkerLoop() {
         var consecutiveErrors = 0
+        val jpegBuffer = ByteArrayOutputStream(64 * 1024)
 
         while (running.get()) {
             val rawFrame = latestYuvFrame.getAndSet(null)
@@ -450,7 +490,7 @@ class CloudFrameBroadcaster(
             } else {
                 spec.jpegQuality
             }
-            val jpegBytes = compressNv21ToJpeg(rawFrame, adaptiveQuality)
+            val jpegBytes = compressNv21ToJpeg(rawFrame, adaptiveQuality, jpegBuffer)
             if (jpegBytes == null) {
                 delay(IDLE_POLL_MS)
                 continue
@@ -514,12 +554,15 @@ class CloudFrameBroadcaster(
         }
     }
 
-    private fun compressNv21ToJpeg(frame: RawYuvFrame, initialQuality: Int): ByteArray? {
+    private fun compressNv21ToJpeg(
+        frame: RawYuvFrame,
+        initialQuality: Int,
+        baos: ByteArrayOutputStream
+    ): ByteArray? {
         return runCatching {
             val yuvImage = YuvImage(frame.nv21, ImageFormat.NV21, frame.width, frame.height, null)
             val rect = Rect(0, 0, frame.width, frame.height)
             var quality = initialQuality.coerceIn(36, 90)
-            val baos = ByteArrayOutputStream(48 * 1024)
 
             while (quality >= 36) {
                 baos.reset()
@@ -567,6 +610,7 @@ class CloudFrameBroadcaster(
 
     companion object {
         private const val MIN_CAPTURE_INTERVAL_MS = 33L
+        private const val IDLE_STANDBY_INTERVAL_MS = 1_000L
         private const val IDLE_POLL_MS = 12L
         private const val UPLOAD_WORKER_COUNT = 2
         private const val HIGH_RTT_THRESHOLD_MS = 180L
@@ -589,7 +633,7 @@ class CloudFrameBroadcaster(
          * ~1 ms yığın kopyalama (bulk fast-path) kullanır; diğer tüm HAL düzenlerinde
          * sınır kontrollü satır/piksel döngüsüne güvenli geri dönüş yapar.
          */
-        internal fun yuv420888ToNv21(image: Image): ByteArray? {
+        internal fun yuv420888ToNv21(image: Image, reuseBuffer: ByteArray? = null): ByteArray? {
             if (image.format != ImageFormat.YUV_420_888) return null
             val planes = image.planes
             if (planes.size < 3) return null
@@ -600,7 +644,12 @@ class CloudFrameBroadcaster(
 
             val ySize = width * height
             val uvSize = (width / 2) * (height / 2) * 2
-            val nv21 = ByteArray(ySize + uvSize)
+            val expectedSize = ySize + uvSize
+            val nv21 = if (reuseBuffer != null && reuseBuffer.size == expectedSize) {
+                reuseBuffer
+            } else {
+                ByteArray(expectedSize)
+            }
 
             // 1. Y düzlemi
             val yPlane = planes[0]

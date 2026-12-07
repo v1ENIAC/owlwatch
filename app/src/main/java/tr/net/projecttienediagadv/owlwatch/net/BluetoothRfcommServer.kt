@@ -85,6 +85,8 @@ class BluetoothRfcommServer(
 
     fun isRunning(): Boolean = running.get()
 
+    fun getActiveViewerCount(): Int = if (running.get()) sessions.size else 0
+
     @SuppressLint("MissingPermission")
     fun start(): Boolean {
         stop()

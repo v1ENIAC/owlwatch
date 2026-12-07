@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Paint
@@ -209,7 +210,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var lastJpegBytes: ByteArray? = null
 
     private var activeRotationTargetKey: String = ""
-    private val surfaceRenderLock = Any()
+    private val surfaceDrawLock = Any()
+    private val drawDstRect = RectF()
+    private var reusableBitmap: Bitmap? = null
     private val redrawExecutor = Executors.newSingleThreadExecutor()
     private val surfacePaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
@@ -326,6 +329,8 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         stopActiveViewerClients()
+        lastJpegBytes = null
+        releaseReusableBitmap()
         redrawExecutor.shutdownNow()
         exitImmersiveMode()
         closedNetworkTransport?.release()
@@ -816,46 +821,77 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         )
     }
 
+    private fun releaseReusableBitmap() {
+        synchronized(surfaceDrawLock) {
+            val bmp = reusableBitmap
+            reusableBitmap = null
+            if (bmp != null && !bmp.isRecycled) {
+                runCatching { bmp.recycle() }
+            }
+        }
+    }
+
+    private fun decodeWithReusableBitmapLocked(jpegBytes: ByteArray): Bitmap? {
+        val current = reusableBitmap?.takeIf { !it.isRecycled }
+        val opts = BitmapFactory.Options().apply {
+            inMutable = true
+            inPreferredConfig = Bitmap.Config.RGB_565
+            if (current != null) {
+                inBitmap = current
+            }
+        }
+        val decoded = runCatching {
+            BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, opts)
+        }.getOrElse {
+            val fallbackOpts = BitmapFactory.Options().apply {
+                inMutable = true
+                inPreferredConfig = Bitmap.Config.RGB_565
+            }
+            runCatching {
+                BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size, fallbackOpts)
+            }.getOrNull()
+        }
+        if (decoded != null && decoded !== current) {
+            if (current != null && !current.isRecycled) {
+                runCatching { current.recycle() }
+            }
+            reusableBitmap = decoded
+        }
+        return decoded
+    }
+
     private fun renderJpegToSurface(jpegBytes: ByteArray) {
         lastJpegBytes = jpegBytes
         if (!surfaceReady || !isConnectedToStream) return
-        val bitmap = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return
-        try {
-            synchronized(surfaceRenderLock) {
-                if (!surfaceReady || !isConnectedToStream) return
-                val holder = binding.videoSurfaceView.holder
-                val canvas = runCatching { holder.lockCanvas() }.getOrNull() ?: return
-                try {
-                    val vw = canvas.width.toFloat()
-                    val vh = canvas.height.toFloat()
-                    val bw = bitmap.width.toFloat()
-                    val bh = bitmap.height.toFloat()
-                    canvas.drawColor(Color.BLACK)
-                    if (vw > 0f && vh > 0f && bw > 0f && bh > 0f) {
-                        val degrees = rotationState.currentDegrees
-                        val swapped = degrees == 90 || degrees == 270
-                        val effectiveW = if (swapped) bh else bw
-                        val effectiveH = if (swapped) bw else bh
-                        val scale = minOf(vw / effectiveW, vh / effectiveH)
-                        val drawW = bw * scale
-                        val drawH = bh * scale
-                        canvas.save()
-                        canvas.translate(vw * 0.5f, vh * 0.5f)
-                        canvas.rotate(degrees.toFloat())
-                        canvas.drawBitmap(
-                            bitmap,
-                            null,
-                            RectF(-drawW * 0.5f, -drawH * 0.5f, drawW * 0.5f, drawH * 0.5f),
-                            surfacePaint
-                        )
-                        canvas.restore()
-                    }
-                } finally {
-                    runCatching { holder.unlockCanvasAndPost(canvas) }
+        synchronized(surfaceDrawLock) {
+            if (!surfaceReady || !isConnectedToStream) return
+            val bitmap = decodeWithReusableBitmapLocked(jpegBytes) ?: return
+            val holder = binding.videoSurfaceView.holder
+            val canvas = runCatching { holder.lockCanvas() }.getOrNull() ?: return
+            try {
+                val vw = canvas.width.toFloat()
+                val vh = canvas.height.toFloat()
+                val bw = bitmap.width.toFloat()
+                val bh = bitmap.height.toFloat()
+                canvas.drawColor(Color.BLACK)
+                if (vw > 0f && vh > 0f && bw > 0f && bh > 0f) {
+                    val degrees = rotationState.currentDegrees
+                    val swapped = degrees == 90 || degrees == 270
+                    val effectiveW = if (swapped) bh else bw
+                    val effectiveH = if (swapped) bw else bh
+                    val scale = minOf(vw / effectiveW, vh / effectiveH)
+                    val drawW = bw * scale
+                    val drawH = bh * scale
+                    drawDstRect.set(-drawW * 0.5f, -drawH * 0.5f, drawW * 0.5f, drawH * 0.5f)
+                    canvas.save()
+                    canvas.translate(vw * 0.5f, vh * 0.5f)
+                    canvas.rotate(degrees.toFloat())
+                    canvas.drawBitmap(bitmap, null, drawDstRect, surfacePaint)
+                    canvas.restore()
                 }
+            } finally {
+                runCatching { holder.unlockCanvasAndPost(canvas) }
             }
-        } finally {
-            bitmap.recycle()
         }
     }
 
@@ -1220,6 +1256,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private fun disconnectToSetup() {
         stopActiveViewerClients()
         lastJpegBytes = null
+        releaseReusableBitmap()
         if (isMicActive) {
             isMicActive = false
             commandListener?.onMicrophoneTalkChanged(false)
