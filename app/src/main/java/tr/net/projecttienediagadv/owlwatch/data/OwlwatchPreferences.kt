@@ -205,6 +205,21 @@ class OwlwatchPreferences(
         saveConnectionHistory(modeKey, remaining)
     }
 
+    fun getViewerRotation(targetKey: String): Int {
+        val normalizedKey = targetKey.lowercase().trim()
+        if (normalizedKey.isEmpty()) return 0
+        val stored = prefs.getInt(KEY_VIEWER_ROTATION_PREFIX + normalizedKey, 0)
+        return normalizeRotationDegrees(stored)
+    }
+
+    fun setViewerRotation(targetKey: String, degrees: Int) {
+        val normalizedKey = targetKey.lowercase().trim()
+        if (normalizedKey.isEmpty()) return
+        prefs.edit()
+            .putInt(KEY_VIEWER_ROTATION_PREFIX + normalizedKey, normalizeRotationDegrees(degrees))
+            .apply()
+    }
+
     private fun saveConnectionHistory(modeKey: String, list: List<ConnectionHistoryEntry>) {
         val serialized = list.take(MAX_HISTORY_PER_MODE).joinToString("\n") { encodeHistoryLine(it) }
         prefs.edit().putString(historyKeyFor(modeKey), serialized).apply()
@@ -243,6 +258,12 @@ class OwlwatchPreferences(
         const val KEY_PINNED_REMOTE_PIN = "pinned_remote_pin"
         const val KEY_PINNED_REMOTE_ENDPOINT = "pinned_remote_endpoint"
         const val KEY_HISTORY_PREFIX = "connection_history_"
+        const val KEY_VIEWER_ROTATION_PREFIX = "viewer_rot_"
+
+        fun normalizeRotationDegrees(degrees: Int): Int {
+            val mod = ((degrees % 360) + 360) % 360
+            return ((mod / 90) * 90) % 360
+        }
 
         const val HISTORY_MODE_LAN = "lan"
         const val HISTORY_MODE_REMOTE = "remote"

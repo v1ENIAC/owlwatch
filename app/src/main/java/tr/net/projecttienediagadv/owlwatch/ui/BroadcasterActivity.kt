@@ -15,8 +15,15 @@ import android.os.Build
 import android.os.Bundle
 import android.os.IBinder
 import android.provider.Settings
+import android.graphics.Rect
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
+import androidx.core.view.WindowInsetsCompat
+import androidx.core.view.WindowInsetsControllerCompat
 import android.widget.ImageButton
 import android.widget.LinearLayout
 import android.widget.TextView
@@ -236,6 +243,32 @@ class BroadcasterActivity : AppCompatActivity() {
         super.onDestroy()
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.action == MotionEvent.ACTION_DOWN) {
+            val focused = currentFocus
+            if (focused is EditText) {
+                val outRect = Rect()
+                focused.getGlobalVisibleRect(outRect)
+                if (!outRect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+                    hideSoftKeyboard()
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun hideSoftKeyboard() {
+        val focused = currentFocus
+        val token = focused?.windowToken ?: binding.broadcasterRootFrame.windowToken
+        focused?.clearFocus()
+        WindowInsetsControllerCompat(window, binding.broadcasterRootFrame)
+            .hide(WindowInsetsCompat.Type.ime())
+        if (token != null) {
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                ?.hideSoftInputFromWindow(token, 0)
+        }
+    }
+
     private fun setupUi() {
         binding.btnBroadcasterBack.setOnClickListener { finish() }
         binding.btnBroadcasterSettings.setOnClickListener {
@@ -243,18 +276,37 @@ class BroadcasterActivity : AppCompatActivity() {
         }
 
         binding.cardModeBt.setOnClickListener {
+            hideSoftKeyboard()
             selectedMode = MainActivity.BroadcastMode.BLUETOOTH
             renderModeSelector()
             renderSelectedBtTarget()
         }
         binding.cardModeLocal.setOnClickListener {
+            hideSoftKeyboard()
             selectedMode = MainActivity.BroadcastMode.CLOSED_NETWORK
             renderModeSelector()
         }
         binding.cardModeRemote.setOnClickListener {
+            hideSoftKeyboard()
             selectedMode = MainActivity.BroadcastMode.REMOTE
             renderModeSelector()
         }
+
+        val hideOnDoneListener = TextView.OnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE ||
+                actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_SEND ||
+                actionId == EditorInfo.IME_NULL
+            ) {
+                hideSoftKeyboard()
+                true
+            } else {
+                false
+            }
+        }
+        binding.etLocalPin.setOnEditorActionListener(hideOnDoneListener)
+        binding.etRemotePin.setOnEditorActionListener(hideOnDoneListener)
+        binding.etCloudPairCode.setOnEditorActionListener(hideOnDoneListener)
 
         binding.btnCameraRear.setOnClickListener {
             useFrontCamera = false
@@ -498,6 +550,7 @@ class BroadcasterActivity : AppCompatActivity() {
     }
 
     private fun startBroadcasting() {
+        hideSoftKeyboard()
         when (selectedMode) {
             MainActivity.BroadcastMode.CLOSED_NETWORK -> {
                 val pin = binding.etLocalPin.text?.toString()?.trim().orEmpty()

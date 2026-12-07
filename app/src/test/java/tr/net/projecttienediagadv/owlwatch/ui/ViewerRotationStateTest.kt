@@ -42,6 +42,16 @@ class ViewerRotationStateTest {
     }
 
     @Test
+    fun setDegrees_normalizesAndPersistsAngle() {
+        val state = ViewerRotationState()
+        assertEquals(90, state.setDegrees(90))
+        assertEquals(90, state.currentDegrees)
+        assertEquals(270, state.setDegrees(-90))
+        assertEquals(180, state.setDegrees(540))
+        assertEquals(0, state.setDegrees(360))
+    }
+
+    @Test
     fun normalize_handlesNegativeAndOverflowAngles() {
         assertEquals(270, ViewerRotationState.normalize(-90))
         assertEquals(90, ViewerRotationState.normalize(450))

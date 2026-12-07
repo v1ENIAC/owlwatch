@@ -11,6 +11,7 @@ import android.content.res.ColorStateList
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.Paint
+import android.graphics.Rect
 import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
@@ -18,9 +19,14 @@ import android.provider.Settings
 import android.text.Editable
 import android.text.TextWatcher
 import android.view.Gravity
+import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.View
+import android.view.inputmethod.EditorInfo
+import android.view.inputmethod.InputMethodManager
+import android.widget.EditText
 import android.widget.LinearLayout
+import java.util.concurrent.Executors
 import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.result.contract.ActivityResultContracts
@@ -49,6 +55,7 @@ import tr.net.projecttienediagadv.owlwatch.power.ThermalLevel
  */
 class ViewerRotationState(initialDegrees: Int = 0) {
 
+    @Volatile
     var currentDegrees: Int = normalize(initialDegrees)
         private set
 
@@ -57,6 +64,14 @@ class ViewerRotationState(initialDegrees: Int = 0) {
      */
     fun rotateClockwise(): Int {
         currentDegrees = (currentDegrees + STEP_DEGREES) % FULL_CIRCLE_DEGREES
+        return currentDegrees
+    }
+
+    /**
+     * Döndürme açısını normalize ederek doğrudan atar.
+     */
+    fun setDegrees(degrees: Int): Int {
+        currentDegrees = normalize(degrees)
         return currentDegrees
     }
 
@@ -190,6 +205,12 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     @Volatile
     private var surfaceReady: Boolean = false
 
+    @Volatile
+    private var lastJpegBytes: ByteArray? = null
+
+    private var activeRotationTargetKey: String = ""
+    private val surfaceRenderLock = Any()
+    private val redrawExecutor = Executors.newSingleThreadExecutor()
     private val surfacePaint = Paint(Paint.FILTER_BITMAP_FLAG)
 
     @Volatile
@@ -277,8 +298,35 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         super.onStop()
     }
 
+    override fun dispatchTouchEvent(ev: MotionEvent): Boolean {
+        if (ev.action == MotionEvent.ACTION_DOWN) {
+            val focused = currentFocus
+            if (focused is EditText) {
+                val outRect = Rect()
+                focused.getGlobalVisibleRect(outRect)
+                if (!outRect.contains(ev.rawX.toInt(), ev.rawY.toInt())) {
+                    hideSoftKeyboard()
+                }
+            }
+        }
+        return super.dispatchTouchEvent(ev)
+    }
+
+    private fun hideSoftKeyboard() {
+        val focused = currentFocus
+        val token = focused?.windowToken ?: binding.viewerRootContainer.windowToken
+        focused?.clearFocus()
+        WindowInsetsControllerCompat(window, binding.viewerRootContainer)
+            .hide(WindowInsetsCompat.Type.ime())
+        if (token != null) {
+            (getSystemService(Context.INPUT_METHOD_SERVICE) as? InputMethodManager)
+                ?.hideSoftInputFromWindow(token, 0)
+        }
+    }
+
     override fun onDestroy() {
         stopActiveViewerClients()
+        redrawExecutor.shutdownNow()
         exitImmersiveMode()
         closedNetworkTransport?.release()
         closedNetworkTransport = null
@@ -287,6 +335,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun surfaceCreated(holder: SurfaceHolder) {
         surfaceReady = true
+        triggerImmediateRedraw()
     }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
@@ -336,21 +385,41 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
 
         binding.cardViewerModeBt.setOnClickListener {
+            hideSoftKeyboard()
             selectedMode = MainActivity.BroadcastMode.BLUETOOTH
             closedNetworkTransport?.stopDiscovery()
             renderViewerModeSelector()
             renderSelectedBtBadge()
         }
         binding.cardViewerModeLocal.setOnClickListener {
+            hideSoftKeyboard()
             selectedMode = MainActivity.BroadcastMode.CLOSED_NETWORK
             renderViewerModeSelector()
             startLocalDiscovery()
         }
         binding.cardViewerModeRemote.setOnClickListener {
+            hideSoftKeyboard()
             selectedMode = MainActivity.BroadcastMode.REMOTE
             closedNetworkTransport?.stopDiscovery()
             renderViewerModeSelector()
         }
+
+        val hideOnDoneListener = TextView.OnEditorActionListener { _, actionId, _ ->
+            if (actionId == EditorInfo.IME_ACTION_DONE ||
+                actionId == EditorInfo.IME_ACTION_GO ||
+                actionId == EditorInfo.IME_ACTION_SEND ||
+                actionId == EditorInfo.IME_NULL
+            ) {
+                hideSoftKeyboard()
+                true
+            } else {
+                false
+            }
+        }
+        binding.etViewerLocalIp.setOnEditorActionListener(hideOnDoneListener)
+        binding.etViewerLocalPin.setOnEditorActionListener(hideOnDoneListener)
+        binding.etViewerRemotePin.setOnEditorActionListener(hideOnDoneListener)
+        binding.etViewerRemoteIp.setOnEditorActionListener(hideOnDoneListener)
 
         binding.btnViewerBtPaired.setOnClickListener {
             runWithBluetoothPermissions(needScan = false) {
@@ -502,6 +571,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun connectToStream() {
+        hideSoftKeyboard()
         var resolvedHttpHost: String? = null
         var resolvedHttpPort: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT
         var resolvedHttpPin = ""
@@ -560,7 +630,12 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         isHeadphonesTemporarilyMutedByMic = false
         isFlashEnabled = false
         isFullscreenImmersive = false
-        rotationState.reset()
+        activeRotationTargetKey = when (selectedMode) {
+            MainActivity.BroadcastMode.CLOSED_NETWORK -> "lan:${resolvedHttpHost.orEmpty()}:$resolvedHttpPort"
+            MainActivity.BroadcastMode.REMOTE -> "remote:${resolvedHttpHost.orEmpty()}:$resolvedHttpPort"
+            MainActivity.BroadcastMode.BLUETOOTH -> "bt:${selectedBtDeviceName.orEmpty()}"
+        }
+        rotationState.setDegrees(preferences.getViewerRotation(activeRotationTargetKey))
 
         configureActiveViewerHeader()
         renderAudioAndControlStates()
@@ -742,30 +817,55 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun renderJpegToSurface(jpegBytes: ByteArray) {
+        lastJpegBytes = jpegBytes
         if (!surfaceReady || !isConnectedToStream) return
         val bitmap = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return
         try {
-            val holder = binding.videoSurfaceView.holder
-            val canvas = runCatching { holder.lockCanvas() }.getOrNull() ?: return
-            try {
-                canvas.drawColor(Color.BLACK)
-                val vw = canvas.width.toFloat()
-                val vh = canvas.height.toFloat()
-                val bw = bitmap.width.toFloat()
-                val bh = bitmap.height.toFloat()
-                if (vw > 0f && vh > 0f && bw > 0f && bh > 0f) {
-                    val scale = minOf(vw / bw, vh / bh)
-                    val dw = bw * scale
-                    val dh = bh * scale
-                    val left = (vw - dw) * 0.5f
-                    val top = (vh - dh) * 0.5f
-                    canvas.drawBitmap(bitmap, null, RectF(left, top, left + dw, top + dh), surfacePaint)
+            synchronized(surfaceRenderLock) {
+                if (!surfaceReady || !isConnectedToStream) return
+                val holder = binding.videoSurfaceView.holder
+                val canvas = runCatching { holder.lockCanvas() }.getOrNull() ?: return
+                try {
+                    val vw = canvas.width.toFloat()
+                    val vh = canvas.height.toFloat()
+                    val bw = bitmap.width.toFloat()
+                    val bh = bitmap.height.toFloat()
+                    canvas.drawColor(Color.BLACK)
+                    if (vw > 0f && vh > 0f && bw > 0f && bh > 0f) {
+                        val degrees = rotationState.currentDegrees
+                        val swapped = degrees == 90 || degrees == 270
+                        val effectiveW = if (swapped) bh else bw
+                        val effectiveH = if (swapped) bw else bh
+                        val scale = minOf(vw / effectiveW, vh / effectiveH)
+                        val drawW = bw * scale
+                        val drawH = bh * scale
+                        canvas.save()
+                        canvas.translate(vw * 0.5f, vh * 0.5f)
+                        canvas.rotate(degrees.toFloat())
+                        canvas.drawBitmap(
+                            bitmap,
+                            null,
+                            RectF(-drawW * 0.5f, -drawH * 0.5f, drawW * 0.5f, drawH * 0.5f),
+                            surfacePaint
+                        )
+                        canvas.restore()
+                    }
+                } finally {
+                    runCatching { holder.unlockCanvasAndPost(canvas) }
                 }
-            } finally {
-                runCatching { holder.unlockCanvasAndPost(canvas) }
             }
         } finally {
             bitmap.recycle()
+        }
+    }
+
+    private fun triggerImmediateRedraw() {
+        val bytes = lastJpegBytes ?: return
+        if (!surfaceReady || !isConnectedToStream || redrawExecutor.isShutdown) return
+        runCatching {
+            redrawExecutor.execute {
+                renderJpegToSurface(bytes)
+            }
         }
     }
 
@@ -1003,6 +1103,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         binding.btnControlRotate.setOnClickListener {
             val degrees = rotationState.rotateClockwise()
+            if (activeRotationTargetKey.isNotBlank()) {
+                preferences.setViewerRotation(activeRotationTargetKey, degrees)
+            }
             applySurfaceRotation()
             Toast.makeText(
                 this,
@@ -1096,17 +1199,10 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun applySurfaceRotation() {
         val surface = binding.videoSurfaceView
-        surface.rotation = rotationState.currentDegrees.toFloat()
-        val rootW = binding.layoutViewerActive.width
-        val rootH = binding.layoutViewerActive.height
-        if (rootW > 0 && rootH > 0 && rotationState.isAxisSwapped()) {
-            val scale = minOf(rootW.toFloat() / rootH.toFloat(), rootH.toFloat() / rootW.toFloat())
-            surface.scaleX = scale
-            surface.scaleY = scale
-        } else {
-            surface.scaleX = 1f
-            surface.scaleY = 1f
-        }
+        surface.rotation = 0f
+        surface.scaleX = 1f
+        surface.scaleY = 1f
+        triggerImmediateRedraw()
     }
 
     private fun enterImmersiveMode() {
@@ -1123,6 +1219,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun disconnectToSetup() {
         stopActiveViewerClients()
+        lastJpegBytes = null
         if (isMicActive) {
             isMicActive = false
             commandListener?.onMicrophoneTalkChanged(false)
