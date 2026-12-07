@@ -53,7 +53,9 @@ class LocalHttpStreamServer(
     private val running = AtomicBoolean(false)
     private val seqCounter = AtomicLong(0L)
     private val frameLock = Object()
-    private val activeViewers = ConcurrentHashMap<String, Long>()
+    private data class ViewerSlot(val ip: String, val lastSeenMs: Long)
+
+    private val activeViewers = ConcurrentHashMap<String, ViewerSlot>()
 
     @Volatile
     private var lastReportedViewers: List<String> = emptyList()
@@ -258,11 +260,20 @@ class LocalHttpStreamServer(
                 }
 
                 val viewerIp = socket.inetAddress?.hostAddress ?: "unknown"
-                recordViewerActivity(viewerIp)
+                val viewerId = headers["x-owl-viewer-id"]?.takeIf { it.isNotBlank() } ?: viewerIp
+                if (!tryAcquireOrRefreshViewer(viewerId, viewerIp)) {
+                    writeJsonResponse(
+                        output,
+                        429,
+                        "Too Many Requests",
+                        """{"error":"max_viewers_reached","maxViewers":$MAX_CONCURRENT_VIEWERS}"""
+                    )
+                    return
+                }
 
                 when {
                     method == "GET" && path == "/frame" -> handleGetFrame(queryParams, output)
-                    method == "POST" && path == "/command" -> handlePostCommand(headers, input, output)
+                    method == "POST" && path == "/command" -> handlePostCommand(viewerId, headers, input, output)
                     else -> writeJsonResponse(output, 404, "Not Found", """{"error":"not_found"}""")
                 }
             }
@@ -329,6 +340,7 @@ class LocalHttpStreamServer(
     }
 
     private fun handlePostCommand(
+        viewerId: String,
         headers: Map<String, String>,
         input: InputStream,
         output: OutputStream
@@ -343,22 +355,38 @@ class LocalHttpStreamServer(
         }
         val body = String(bodyBytes, 0, readTotal, StandardCharsets.UTF_8)
         val command = parseCommandJson(body)
-        if (command != null) {
-            listener?.onCommand(command)
+        when (command) {
+            is Command.Disconnect -> {
+                activeViewers.remove(viewerId)
+                pruneAndNotifyViewers(System.currentTimeMillis())
+            }
+
+            null -> Unit
+            else -> listener?.onCommand(command)
         }
         writeJsonResponse(output, 200, "OK", """{"ok":true}""")
     }
 
-    private fun recordViewerActivity(ip: String) {
+    private fun tryAcquireOrRefreshViewer(viewerId: String, ip: String): Boolean {
         val nowMs = System.currentTimeMillis()
-        activeViewers[ip] = nowMs
+        synchronized(activeViewers) {
+            val cutoff = nowMs - VIEWER_EXPIRY_MS
+            activeViewers.entries.removeIf { it.value.lastSeenMs < cutoff }
+            if (!activeViewers.containsKey(viewerId) && activeViewers.size >= MAX_CONCURRENT_VIEWERS) {
+                return false
+            }
+            activeViewers[viewerId] = ViewerSlot(ip = ip, lastSeenMs = nowMs)
+        }
         pruneAndNotifyViewers(nowMs)
+        return true
     }
 
     private fun pruneAndNotifyViewers(nowMs: Long) {
-        val cutoff = nowMs - VIEWER_EXPIRY_MS
-        activeViewers.entries.removeIf { it.value < cutoff }
-        val currentList = activeViewers.keys.sorted()
+        val currentList = synchronized(activeViewers) {
+            val cutoff = nowMs - VIEWER_EXPIRY_MS
+            activeViewers.entries.removeIf { it.value.lastSeenMs < cutoff }
+            activeViewers.values.map { it.ip }.sorted()
+        }
         if (currentList != lastReportedViewers) {
             lastReportedViewers = currentList
             listener?.onViewersChanged(currentList)
@@ -402,7 +430,8 @@ class LocalHttpStreamServer(
     companion object {
         private const val LONG_POLL_TIMEOUT_MS = 2_500L
         private const val CLIENT_SO_TIMEOUT_MS = 5_000
-        private const val VIEWER_EXPIRY_MS = 10_000L
+        const val MAX_CONCURRENT_VIEWERS = 5
+        private const val VIEWER_EXPIRY_MS = 15_000L
         private const val VIEWER_PRUNE_INTERVAL_MS = 2_000L
         private const val MAX_HEADERS = 48
         private const val MAX_LINE_BYTES = 2048

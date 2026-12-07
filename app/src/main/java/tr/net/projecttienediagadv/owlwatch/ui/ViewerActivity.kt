@@ -8,9 +8,15 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
+import android.graphics.BitmapFactory
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
+import android.text.Editable
+import android.text.TextWatcher
 import android.view.Gravity
 import android.view.SurfaceHolder
 import android.view.View
@@ -29,8 +35,11 @@ import tr.net.projecttienediagadv.owlwatch.data.BluetoothQuality
 import tr.net.projecttienediagadv.owlwatch.data.ConnectionHistoryEntry
 import tr.net.projecttienediagadv.owlwatch.data.OwlwatchPreferences
 import tr.net.projecttienediagadv.owlwatch.databinding.ActivityViewerBinding
+import tr.net.projecttienediagadv.owlwatch.net.BluetoothStreamViewerClient
 import tr.net.projecttienediagadv.owlwatch.net.ClosedNetworkTransport
 import tr.net.projecttienediagadv.owlwatch.net.DiscoveredDevice
+import tr.net.projecttienediagadv.owlwatch.net.HttpStreamViewerClient
+import tr.net.projecttienediagadv.owlwatch.power.ThermalAndPowerManager
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetry
 import tr.net.projecttienediagadv.owlwatch.power.ThermalLevel
 
@@ -175,8 +184,23 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var selectedBtDeviceName: String? = null
     private var discoveredLocalDevice: DiscoveredDevice? = null
 
+    private var httpViewerClient: HttpStreamViewerClient? = null
+    private var btViewerClient: BluetoothStreamViewerClient? = null
+
+    @Volatile
+    private var surfaceReady: Boolean = false
+
+    private val surfacePaint = Paint(Paint.FILTER_BITMAP_FLAG)
+
+    @Volatile
     private var isConnectedToStream: Boolean = false
-    private var userWantsHeadphonesListening: Boolean = true
+
+    @Volatile
+    private var hasReceivedFirstFrame: Boolean = false
+
+    private var userEditedLocalIp: Boolean = false
+    private var isAutoFillingLocalIp: Boolean = false
+    private var userWantsHeadphonesListening: Boolean = false
     private var isMicActive: Boolean = false
     private var isHeadphonesTemporarilyMutedByMic: Boolean = false
     private var isFlashEnabled: Boolean = false
@@ -254,19 +278,25 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        stopActiveViewerClients()
         exitImmersiveMode()
         closedNetworkTransport?.release()
         closedNetworkTransport = null
         super.onDestroy()
     }
 
-    override fun surfaceCreated(holder: SurfaceHolder) = Unit
+    override fun surfaceCreated(holder: SurfaceHolder) {
+        surfaceReady = true
+    }
 
     override fun surfaceChanged(holder: SurfaceHolder, format: Int, width: Int, height: Int) {
+        surfaceReady = true
         applySurfaceRotation()
     }
 
-    override fun surfaceDestroyed(holder: SurfaceHolder) = Unit
+    override fun surfaceDestroyed(holder: SurfaceHolder) {
+        surfaceReady = false
+    }
 
     /**
      * Yayıncıdan gelen anlık pil ve termal telemetri paketini üst şeride yansıtır.
@@ -345,6 +375,16 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
             }
         }
+
+        binding.etViewerLocalIp.addTextChangedListener(object : TextWatcher {
+            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
+            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
+            override fun afterTextChanged(s: Editable?) {
+                if (!isAutoFillingLocalIp) {
+                    userEditedLocalIp = !s.isNullOrBlank()
+                }
+            }
+        })
 
         binding.btnPasteIp.setOnClickListener {
             pasteIpFromClipboard()
@@ -436,6 +476,14 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     runOnUiThread {
                         binding.tvLocalDiscoveryStatus.text =
                             getString(R.string.viewer_local_found, "${device.name} (${device.hostAddress})")
+                        val currentText = binding.etViewerLocalIp.text?.toString()?.trim().orEmpty()
+                        val looksLikeIpv6 = currentText.count { it == ':' } > 1
+                        val shouldAutoFill = currentText.isEmpty() || looksLikeIpv6 || !userEditedLocalIp
+                        if (shouldAutoFill && ClosedNetworkTransport.isPrivateLanIpv4(device.hostAddress)) {
+                            isAutoFillingLocalIp = true
+                            binding.etViewerLocalIp.setText("${device.hostAddress}:${device.port}")
+                            isAutoFillingLocalIp = false
+                        }
                     }
                 }
             }
@@ -454,6 +502,10 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun connectToStream() {
+        var resolvedHttpHost: String? = null
+        var resolvedHttpPort: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT
+        var resolvedHttpPin = ""
+
         when (selectedMode) {
             MainActivity.BroadcastMode.BLUETOOTH -> {
                 if (selectedBtDeviceName.isNullOrBlank()) {
@@ -468,6 +520,16 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     Toast.makeText(this, R.string.viewer_pin_required, Toast.LENGTH_SHORT).show()
                     return
                 }
+                val rawIp = binding.etViewerLocalIp.text?.toString()?.trim().orEmpty()
+                    .ifEmpty { discoveredLocalDevice?.let { "${it.hostAddress}:${it.port}" }.orEmpty() }
+                val parsed = HttpStreamViewerClient.parseHostPort(rawIp)
+                if (parsed == null) {
+                    Toast.makeText(this, R.string.viewer_local_ip_required, Toast.LENGTH_LONG).show()
+                    return
+                }
+                resolvedHttpHost = parsed.first
+                resolvedHttpPort = parsed.second
+                resolvedHttpPin = pin
             }
 
             MainActivity.BroadcastMode.REMOTE -> {
@@ -477,18 +539,24 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     Toast.makeText(this, R.string.viewer_pin_required, Toast.LENGTH_SHORT).show()
                     return
                 }
-                if (ip.length < 7) {
+                val parsed = HttpStreamViewerClient.parseHostPort(ip)
+                if (parsed == null) {
                     Toast.makeText(this, R.string.viewer_ip_required, Toast.LENGTH_SHORT).show()
                     return
                 }
+                resolvedHttpHost = parsed.first
+                resolvedHttpPort = parsed.second
+                resolvedHttpPin = pin
             }
         }
 
-        recordSuccessfulConnectionHistory()
+        stopActiveViewerClients()
         closedNetworkTransport?.stopDiscovery()
+
         isConnectedToStream = true
+        hasReceivedFirstFrame = false
         isMicActive = false
-        userWantsHeadphonesListening = true
+        userWantsHeadphonesListening = false
         isHeadphonesTemporarilyMutedByMic = false
         isFlashEnabled = false
         isFullscreenImmersive = false
@@ -497,6 +565,209 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         configureActiveViewerHeader()
         renderAudioAndControlStates()
         renderStage()
+
+        val endpointLabel = when (selectedMode) {
+            MainActivity.BroadcastMode.CLOSED_NETWORK,
+            MainActivity.BroadcastMode.REMOTE -> "${resolvedHttpHost.orEmpty()}:$resolvedHttpPort"
+
+            MainActivity.BroadcastMode.BLUETOOTH -> selectedBtDeviceName.orEmpty()
+        }
+        binding.tvViewerLiveBadge.setText(R.string.viewer_connecting_badge)
+        binding.tvViewerConnectionStatus.text = getString(R.string.viewer_connecting_overlay, endpointLabel)
+        binding.tvViewerConnectionStatus.visibility = View.VISIBLE
+
+        when (selectedMode) {
+            MainActivity.BroadcastMode.CLOSED_NETWORK,
+            MainActivity.BroadcastMode.REMOTE -> {
+                val host = resolvedHttpHost ?: return
+                startHttpViewerClient(host, resolvedHttpPort, resolvedHttpPin)
+            }
+
+            MainActivity.BroadcastMode.BLUETOOTH -> {
+                val target = selectedBtDeviceName ?: return
+                startBluetoothViewerClient(target)
+            }
+        }
+    }
+
+    private fun onFirstFrameReceivedUi() {
+        if (hasReceivedFirstFrame) return
+        hasReceivedFirstFrame = true
+        binding.tvViewerConnectionStatus.visibility = View.GONE
+        binding.tvViewerLiveBadge.setText(R.string.viewer_live_badge)
+        recordSuccessfulConnectionHistory()
+    }
+
+    private fun startHttpViewerClient(host: String, port: Int, pin: String) {
+        val client = HttpStreamViewerClient(
+            host = host,
+            port = port,
+            pin = pin,
+            context = applicationContext,
+            listener = object : HttpStreamViewerClient.Listener {
+                override fun onConnected() {
+                    runOnUiThread {
+                        if (isConnectedToStream) {
+                            onFirstFrameReceivedUi()
+                        }
+                    }
+                }
+
+                override fun onFrame(
+                    jpegBytes: ByteArray,
+                    seq: Long,
+                    battery: Int,
+                    isCharging: Boolean,
+                    tempC: Float?,
+                    flashOn: Boolean,
+                    fps: Double
+                ) {
+                    renderJpegToSurface(jpegBytes)
+                    val telemetry = buildTelemetrySnapshot(battery, isCharging, tempC)
+                    runOnUiThread {
+                        if (!isConnectedToStream) return@runOnUiThread
+                        onFirstFrameReceivedUi()
+                        isFlashEnabled = flashOn
+                        updateBroadcasterTelemetry(telemetry)
+                        renderAudioAndControlStates()
+                    }
+                }
+
+                override fun onUnauthorized() {
+                    runOnUiThread {
+                        Toast.makeText(
+                            this@ViewerActivity,
+                            R.string.viewer_error_unauthorized,
+                            Toast.LENGTH_LONG
+                        ).show()
+                        disconnectToSetup()
+                    }
+                }
+
+                override fun onMaxViewersReached() {
+                    runOnUiThread {
+                        Toast.makeText(
+                            this@ViewerActivity,
+                            R.string.viewer_error_max_viewers,
+                            Toast.LENGTH_LONG
+                        ).show()
+                        disconnectToSetup()
+                    }
+                }
+
+                override fun onError(message: String) {
+                    runOnUiThread {
+                        if (!isConnectedToStream) return@runOnUiThread
+                        if (!hasReceivedFirstFrame) {
+                            binding.tvViewerConnectionStatus.text =
+                                getString(R.string.viewer_waiting_connection_overlay, message)
+                            binding.tvViewerConnectionStatus.visibility = View.VISIBLE
+                        } else {
+                            Toast.makeText(this@ViewerActivity, message, Toast.LENGTH_SHORT).show()
+                        }
+                    }
+                }
+            }
+        )
+        httpViewerClient = client
+        client.start()
+    }
+
+    private fun startBluetoothViewerClient(targetDevice: String) {
+        val client = BluetoothStreamViewerClient(
+            context = applicationContext,
+            targetDeviceNameOrAddress = targetDevice,
+            listener = object : BluetoothStreamViewerClient.Listener {
+                override fun onFrame(jpegBytes: ByteArray) {
+                    renderJpegToSurface(jpegBytes)
+                    if (!hasReceivedFirstFrame) {
+                        runOnUiThread {
+                            if (isConnectedToStream) {
+                                onFirstFrameReceivedUi()
+                            }
+                        }
+                    }
+                }
+
+                override fun onTelemetry(
+                    battery: Int,
+                    isCharging: Boolean,
+                    tempC: Float?,
+                    flashOn: Boolean
+                ) {
+                    val telemetry = buildTelemetrySnapshot(battery, isCharging, tempC)
+                    runOnUiThread {
+                        if (!isConnectedToStream) return@runOnUiThread
+                        isFlashEnabled = flashOn
+                        updateBroadcasterTelemetry(telemetry)
+                        renderAudioAndControlStates()
+                    }
+                }
+
+                override fun onError(message: String) {
+                    runOnUiThread {
+                        if (isConnectedToStream) {
+                            Toast.makeText(this@ViewerActivity, message, Toast.LENGTH_LONG).show()
+                            disconnectToSetup()
+                        }
+                    }
+                }
+            }
+        )
+        btViewerClient = client
+        client.start()
+    }
+
+    private fun stopActiveViewerClients() {
+        httpViewerClient?.stop()
+        httpViewerClient = null
+        btViewerClient?.stop()
+        btViewerClient = null
+    }
+
+    private fun buildTelemetrySnapshot(
+        battery: Int,
+        isCharging: Boolean,
+        tempC: Float?
+    ): BatteryTelemetry {
+        val thermalLevel = ThermalAndPowerManager.mapBatteryTemperatureToThermalLevel(tempC)
+        val hasWarning = thermalLevel == ThermalLevel.SEVERE || thermalLevel == ThermalLevel.CRITICAL
+        return BatteryTelemetry(
+            levelPercent = battery,
+            isCharging = isCharging,
+            temperatureCelsius = tempC,
+            thermalLevel = thermalLevel,
+            hasThermalWarning = hasWarning,
+            timestampMs = System.currentTimeMillis()
+        )
+    }
+
+    private fun renderJpegToSurface(jpegBytes: ByteArray) {
+        if (!surfaceReady || !isConnectedToStream) return
+        val bitmap = BitmapFactory.decodeByteArray(jpegBytes, 0, jpegBytes.size) ?: return
+        try {
+            val holder = binding.videoSurfaceView.holder
+            val canvas = runCatching { holder.lockCanvas() }.getOrNull() ?: return
+            try {
+                canvas.drawColor(Color.BLACK)
+                val vw = canvas.width.toFloat()
+                val vh = canvas.height.toFloat()
+                val bw = bitmap.width.toFloat()
+                val bh = bitmap.height.toFloat()
+                if (vw > 0f && vh > 0f && bw > 0f && bh > 0f) {
+                    val scale = minOf(vw / bw, vh / bh)
+                    val dw = bw * scale
+                    val dh = bh * scale
+                    val left = (vw - dw) * 0.5f
+                    val top = (vh - dh) * 0.5f
+                    canvas.drawBitmap(bitmap, null, RectF(left, top, left + dw, top + dh), surfacePaint)
+                }
+            } finally {
+                runCatching { holder.unlockCanvasAndPost(canvas) }
+            }
+        } finally {
+            bitmap.recycle()
+        }
     }
 
     private fun recordSuccessfulConnectionHistory() {
@@ -513,7 +784,10 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
             MainActivity.BroadcastMode.CLOSED_NETWORK -> {
                 val pin = binding.etViewerLocalPin.text?.toString()?.trim().orEmpty()
-                val target = discoveredLocalDevice?.let { "${it.hostAddress}:${it.port}" } ?: "Kapalı Devre"
+                val typedIp = binding.etViewerLocalIp.text?.toString()?.trim().orEmpty()
+                val target = typedIp.ifEmpty {
+                    discoveredLocalDevice?.let { "${it.hostAddress}:${it.port}" } ?: "Kapalı Devre"
+                }
                 val label = discoveredLocalDevice?.name ?: target
                 preferences.addConnectionHistory(
                     OwlwatchPreferences.HISTORY_MODE_LAN,
@@ -627,9 +901,13 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
 
             OwlwatchPreferences.HISTORY_MODE_LAN -> {
+                val currentIp = binding.etViewerLocalIp.text?.toString()?.trim().orEmpty()
                 val currentPin = binding.etViewerLocalPin.text?.toString()?.trim().orEmpty()
+                if (entry.target != "Kapalı Devre") {
+                    binding.etViewerLocalIp.setText(entry.target)
+                }
                 binding.etViewerLocalPin.setText(entry.pin)
-                if (entry.pin.length >= 4 && currentPin == entry.pin) {
+                if (entry.pin.length >= 4 && currentPin == entry.pin && currentIp == entry.target) {
                     connectToStream()
                 }
             }
@@ -689,6 +967,8 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
             preferences.bluetoothProfile = next
             renderBluetoothQualityBadge()
+            val preset = if (next == BluetoothQuality.HD_3FPS) "hd" else "sd"
+            btViewerClient?.sendCommand("""{"type":"quality","preset":"$preset"}""")
             commandListener?.onBluetoothQualityChanged(next)
             val label = getString(
                 if (next == BluetoothQuality.HD_3FPS) R.string.viewer_bt_quality_hd else R.string.viewer_bt_quality_sd
@@ -710,6 +990,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         binding.btnControlFlash.setOnClickListener {
             isFlashEnabled = !isFlashEnabled
+            val flashCmd = """{"type":"flash","enabled":$isFlashEnabled}"""
+            httpViewerClient?.sendCommand(flashCmd)
+            btViewerClient?.sendCommand(flashCmd)
             commandListener?.onBroadcasterFlashChanged(isFlashEnabled)
             renderAudioAndControlStates()
             Toast.makeText(
@@ -840,6 +1123,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun disconnectToSetup() {
+        stopActiveViewerClients()
         if (isMicActive) {
             isMicActive = false
             commandListener?.onMicrophoneTalkChanged(false)
@@ -853,6 +1137,8 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
         setFullscreenState(false)
         isConnectedToStream = false
+        hasReceivedFirstFrame = false
+        binding.tvViewerConnectionStatus.visibility = View.GONE
         renderStage()
         if (selectedMode == MainActivity.BroadcastMode.CLOSED_NETWORK) {
             startLocalDiscovery()

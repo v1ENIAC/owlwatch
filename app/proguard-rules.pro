@@ -37,3 +37,6 @@
 
 # --- Keep line numbers for crash diagnostics ---
 -keepattributes SourceFile,LineNumberTable
+
+# --- Intent Extra Enum Preservation ---
+-keep class tr.net.projecttienediagadv.owlwatch.ui.MainActivity$BroadcastMode { *; }

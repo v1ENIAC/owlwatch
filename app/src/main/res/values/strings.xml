@@ -58,6 +58,9 @@
     <!-- İzleyici Ekranı -->
     <string name="viewer_setup_title">Yayına Bağlan</string>
     <string name="viewer_live_badge">CANLI</string>
+    <string name="viewer_connecting_badge">BAĞLANIYOR</string>
+    <string name="viewer_connecting_overlay">Bağlanılıyor (%1$s)…</string>
+    <string name="viewer_waiting_connection_overlay">Bağlantı bekleniyor:\n%1$s</string>
     <string name="viewer_talking_indicator">Konuşuluyor…</string>
     <string name="viewer_exit_fullscreen">Tam Ekrandan Çık</string>
     <string name="viewer_bt_quality_sd">SD</string>
@@ -71,6 +74,10 @@
     <string name="viewer_pin_hint">Şifreyi gir</string>
     <string name="viewer_ip_label">Yayıncı IP:Port Adresi</string>
     <string name="viewer_ip_hint">IP:Port gir</string>
+    <string name="viewer_local_ip_hint">IP:Port (otomatik veya manuel)</string>
+    <string name="viewer_local_ip_required">Yayıncı bulunamadı. Lütfen IP:Port adresini manuel girin.</string>
+    <string name="viewer_error_unauthorized">Hatalı şifre (PIN).</string>
+    <string name="viewer_error_max_viewers">Maksimum 5 izleyici sınırına ulaşıldı.</string>
     <string name="viewer_pin_required">Lütfen en az 4 haneli geçerli PIN kodunu girin.</string>
     <string name="viewer_ip_required">Lütfen yayıncı IP:Port adresini girin veya yapıştırın.</string>
     <string name="viewer_bt_required">Lütfen eşleşmiş bir Bluetooth cihazı seçin.</string>

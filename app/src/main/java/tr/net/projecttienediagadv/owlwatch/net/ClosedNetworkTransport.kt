@@ -305,7 +305,7 @@ class ClosedNetworkTransport(context: Context) {
                     val host = serviceInfo.hostAddresses
                         .firstOrNull { it is Inet4Address }
                         ?.hostAddress
-                        ?: serviceInfo.hostAddresses.firstOrNull()?.hostAddress
+                        ?.removePrefix("/")
                         ?: return
                     val port = serviceInfo.port
                     if (port !in MIN_PORT..MAX_PORT) return
@@ -347,7 +347,8 @@ class ClosedNetworkTransport(context: Context) {
                     override fun onResolveFailed(serviceInfo: NsdServiceInfo, errorCode: Int) = Unit
 
                     override fun onServiceResolved(serviceInfo: NsdServiceInfo) {
-                        val host = serviceInfo.host?.hostAddress ?: return
+                        val ipv4 = serviceInfo.host as? Inet4Address ?: return
+                        val host = ipv4.hostAddress?.removePrefix("/") ?: return
                         val port = serviceInfo.port
                         if (port !in MIN_PORT..MAX_PORT) return
                         val mode = serviceInfo.attributes[ATTR_MODE]
@@ -568,8 +569,9 @@ class ClosedNetworkTransport(context: Context) {
         /**
          * Verilen adresin RFC1918 özel ağ veya link-local IPv4 aralığında olup olmadığını denetler.
          */
-        fun isPrivateLanIpv4(ip: String): Boolean {
-            val segments = ip.split(".")
+        fun isPrivateLanIpv4(host: String): Boolean {
+            val cleaned = host.trim().removePrefix("/")
+            val segments = cleaned.split(".")
             if (segments.size != 4) return false
             val octets = IntArray(4)
             for (i in 0 until 4) {
@@ -582,7 +584,8 @@ class ClosedNetworkTransport(context: Context) {
             return a == 10 ||
                 (a == 172 && b in 16..31) ||
                 (a == 192 && b == 168) ||
-                (a == 169 && b == 254)
+                (a == 169 && b == 254) ||
+                a == 127
         }
 
         internal fun formatUdpAnnounce(name: String, port: Int, modeLabel: String): String {

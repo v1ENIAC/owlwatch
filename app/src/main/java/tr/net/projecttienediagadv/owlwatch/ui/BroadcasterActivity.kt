@@ -598,11 +598,7 @@ class BroadcasterActivity : AppCompatActivity() {
                         }
 
                         is LocalHttpStreamServer.Command.Disconnect -> {
-                            runOnUiThread {
-                                if (isBroadcasting) {
-                                    stopBroadcasting()
-                                }
-                            }
+                            // Tek bir izleyicinin ayrılması diğer izleyiciler için yayını durdurmaz.
                         }
                     }
                 }
@@ -946,19 +942,38 @@ class BroadcasterActivity : AppCompatActivity() {
 
     private fun resolveLocalIpEndpoint(port: Int = activeRemotePort): String {
         val ipv4 = runCatching {
+            val skippedPrefixes = listOf("tun", "rmnet", "ccmni", "dummy", "p2p")
+            var preferredLanIp: String? = null
+            var fallbackLanIp: String? = null
+            var fallbackAnyIp: String? = null
+
             val interfaces = NetworkInterface.getNetworkInterfaces()
             while (interfaces.hasMoreElements()) {
                 val nif = interfaces.nextElement()
                 if (!nif.isUp || nif.isLoopback) continue
+                val ifName = nif.name?.lowercase().orEmpty()
+                if (skippedPrefixes.any { ifName.startsWith(it) }) continue
+                val isPrimaryLanIf = ifName.startsWith("wlan") || ifName.startsWith("eth")
+
                 val addrs = nif.inetAddresses
                 while (addrs.hasMoreElements()) {
                     val addr = addrs.nextElement()
                     if (addr is Inet4Address && !addr.isLoopbackAddress) {
-                        return@runCatching addr.hostAddress
+                        val host = addr.hostAddress?.removePrefix("/") ?: continue
+                        val isPrivate = ClosedNetworkTransport.isPrivateLanIpv4(host)
+                        if (isPrimaryLanIf && isPrivate) {
+                            preferredLanIp = host
+                            break
+                        } else if (isPrivate && fallbackLanIp == null) {
+                            fallbackLanIp = host
+                        } else if (fallbackAnyIp == null) {
+                            fallbackAnyIp = host
+                        }
                     }
                 }
+                if (preferredLanIp != null) break
             }
-            null
+            preferredLanIp ?: fallbackLanIp ?: fallbackAnyIp
         }.getOrNull() ?: "192.168.1.100"
         return "$ipv4:$port"
     }
