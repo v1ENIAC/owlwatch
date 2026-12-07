@@ -322,9 +322,9 @@ class LocalHttpStreamServer(
         var frame: FrameSnapshot?
         synchronized(frameLock) {
             frame = latestFrame
-            if (shouldWait && (frame == null || (frame?.seq ?: 0L) <= afterSeq)) {
+            if (shouldWait && (frame == null || (afterSeq > 0L && (frame?.seq ?: 0L) == afterSeq))) {
                 val deadline = System.currentTimeMillis() + LONG_POLL_TIMEOUT_MS
-                while (running.get() && (latestFrame == null || (latestFrame?.seq ?: 0L) <= afterSeq)) {
+                while (running.get() && (latestFrame == null || (afterSeq > 0L && (latestFrame?.seq ?: 0L) == afterSeq))) {
                     val remaining = deadline - System.currentTimeMillis()
                     if (remaining <= 0L) break
                     try {
@@ -344,7 +344,7 @@ class LocalHttpStreamServer(
         }
 
         val ready = frame
-        if (ready == null || ready.seq <= afterSeq) {
+        if (ready == null || (afterSeq > 0L && ready.seq == afterSeq)) {
             val noContent = "HTTP/1.1 204 No Content\r\n" +
                 connHeader +
                 "Cache-Control: no-store\r\n" +
@@ -488,7 +488,7 @@ class LocalHttpStreamServer(
 
     companion object {
         private const val LONG_POLL_TIMEOUT_MS = 2_500L
-        private const val CLIENT_SO_TIMEOUT_MS = 10_000
+        private const val CLIENT_SO_TIMEOUT_MS = 15_000
         const val MAX_CONCURRENT_VIEWERS = 5
         private const val VIEWER_EXPIRY_MS = 15_000L
         private const val VIEWER_PRUNE_INTERVAL_MS = 2_000L

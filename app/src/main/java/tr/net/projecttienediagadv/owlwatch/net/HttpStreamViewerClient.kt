@@ -268,15 +268,27 @@ class HttpStreamViewerClient(
                     }
                 } catch (err: Throwable) {
                     closePersistentSocket()
+                    lastSeq.set(0L)
                     if (err is Error && err !is AssertionError) throw err
                     if (!running.get()) return
                     consecutiveErrors++
+                    val wasConnected = connectedNotified.get()
                     val detail = "${err.javaClass.simpleName}: ${err.message ?: "bağlantı zaman aşımı"} ($host:$port)"
-                    if (consecutiveErrors == 1 || consecutiveErrors % 3 == 0) {
+                    val shouldReportError = if (wasConnected) {
+                        consecutiveErrors >= 3 && (consecutiveErrors == 3 || consecutiveErrors % 3 == 0)
+                    } else {
+                        consecutiveErrors == 1 || consecutiveErrors % 3 == 0
+                    }
+                    if (shouldReportError) {
                         listener.onError(detail)
                     }
+                    val backoffMs = if (wasConnected && consecutiveErrors < 3) {
+                        150L
+                    } else {
+                        500L * consecutiveErrors.coerceAtMost(4)
+                    }
                     try {
-                        Thread.sleep((500L * consecutiveErrors.coerceAtMost(4)))
+                        Thread.sleep(backoffMs)
                     } catch (_: InterruptedException) {
                         return
                     }
@@ -355,7 +367,7 @@ class HttpStreamViewerClient(
 
     companion object {
         private const val CONNECT_TIMEOUT_MS = 5_000
-        private const val POLL_SO_TIMEOUT_MS = 6_000
+        private const val POLL_SO_TIMEOUT_MS = 8_000
         private const val COMMAND_TIMEOUT_MS = 2_500
         private const val MAX_HEADERS = 48
         private const val MAX_LINE_BYTES = 2048

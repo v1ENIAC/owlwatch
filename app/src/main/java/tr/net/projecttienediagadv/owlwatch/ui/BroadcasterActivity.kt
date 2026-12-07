@@ -888,6 +888,7 @@ class BroadcasterActivity : AppCompatActivity() {
 
     private fun applyMinimumBroadcastBrightness() {
         runCatching {
+            window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             val lp = window.attributes
             savedWindowBrightness = lp.screenBrightness
             lp.screenBrightness = 0.01f
@@ -897,6 +898,7 @@ class BroadcasterActivity : AppCompatActivity() {
 
     private fun restoreWindowBrightness() {
         runCatching {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
             val lp = window.attributes
             lp.screenBrightness = savedWindowBrightness
             window.attributes = lp
