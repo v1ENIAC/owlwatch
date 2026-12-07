@@ -117,19 +117,29 @@ class HttpStreamViewerClient(
         }
     }
 
-    private fun createSocketForHost(): Socket {
+    private fun createSocketForHost(preferWifiBinding: Boolean = true): Socket {
         val ctx = context
-        if (ctx != null && ClosedNetworkTransport.isPrivateLanIpv4(host)) {
+        if (preferWifiBinding && ctx != null && ClosedNetworkTransport.isPrivateLanIpv4(host)) {
             runCatching {
                 val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                @Suppress("DEPRECATION")
-                val networks = cm?.allNetworks.orEmpty()
-                for (network in networks) {
-                    val caps = cm?.getNetworkCapabilities(network) ?: continue
-                    if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                if (cm != null) {
+                    val active = cm.activeNetwork
+                    val activeCaps = if (active != null) cm.getNetworkCapabilities(active) else null
+                    if (active != null &&
+                        activeCaps != null &&
+                        activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                        !activeCaps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
                     ) {
-                        return network.socketFactory.createSocket()
+                        return active.socketFactory.createSocket()
+                    }
+                    @Suppress("DEPRECATION")
+                    for (network in cm.allNetworks.orEmpty()) {
+                        val caps = cm.getNetworkCapabilities(network) ?: continue
+                        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                        ) {
+                            return network.socketFactory.createSocket()
+                        }
                     }
                 }
             }
@@ -168,7 +178,7 @@ class HttpStreamViewerClient(
                     val currentSock = persistentSocket
                     if (currentSock == null || currentSock.isClosed || !currentSock.isConnected) {
                         closePersistentSocket()
-                        val fresh = createSocketForHost()
+                        val fresh = createSocketForHost(preferWifiBinding = (consecutiveErrors % 2 == 0))
                         activePollSocket = fresh
                         fresh.tcpNoDelay = true
                         fresh.keepAlive = true
@@ -366,7 +376,7 @@ class HttpStreamViewerClient(
     }
 
     companion object {
-        private const val CONNECT_TIMEOUT_MS = 5_000
+        private const val CONNECT_TIMEOUT_MS = 3_000
         private const val POLL_SO_TIMEOUT_MS = 8_000
         private const val COMMAND_TIMEOUT_MS = 2_500
         private const val MAX_HEADERS = 48

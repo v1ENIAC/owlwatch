@@ -610,7 +610,7 @@ class CloudFrameBroadcaster(
 
     companion object {
         private const val MIN_CAPTURE_INTERVAL_MS = 33L
-        private const val IDLE_STANDBY_INTERVAL_MS = 1_000L
+        private const val IDLE_STANDBY_INTERVAL_MS = 250L
         private const val IDLE_POLL_MS = 12L
         private const val UPLOAD_WORKER_COUNT = 2
         private const val HIGH_RTT_THRESHOLD_MS = 180L

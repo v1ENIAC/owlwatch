@@ -191,12 +191,8 @@ class ThermalAndPowerManager(private val context: Context) {
         runCatching {
             val existing = wifiLock
             val lockToUse = existing ?: run {
-                val mode = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                    WifiManager.WIFI_MODE_FULL_LOW_LATENCY
-                } else {
-                    @Suppress("DEPRECATION")
-                    WifiManager.WIFI_MODE_FULL_HIGH_PERF
-                }
+                @Suppress("DEPRECATION")
+                val mode = WifiManager.WIFI_MODE_FULL_HIGH_PERF
                 wm.createWifiLock(mode, WIFI_LOCK_TAG).apply {
                     setReferenceCounted(false)
                 }.also { wifiLock = it }

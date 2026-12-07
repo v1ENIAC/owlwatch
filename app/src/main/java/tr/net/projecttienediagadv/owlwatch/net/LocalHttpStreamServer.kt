@@ -58,6 +58,12 @@ class LocalHttpStreamServer(
     private val activeViewers = ConcurrentHashMap<String, ViewerSlot>()
 
     @Volatile
+    private var activeViewerCountCache: Int = 0
+
+    @Volatile
+    private var activePort: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT
+
+    @Volatile
     private var lastReportedViewers: List<String> = emptyList()
 
     @Volatile
@@ -86,14 +92,7 @@ class LocalHttpStreamServer(
 
     fun isRunning(): Boolean = running.get()
 
-    fun getActiveViewerCount(): Int {
-        if (!running.get()) return 0
-        val cutoff = System.currentTimeMillis() - VIEWER_EXPIRY_MS
-        return synchronized(activeViewers) {
-            activeViewers.entries.removeIf { it.value.lastSeenMs < cutoff }
-            activeViewers.size
-        }
-    }
+    fun getActiveViewerCount(): Int = if (running.get()) activeViewerCountCache else 0
 
     /**
      * Belirtilen TCP portunda PIN korumalı HTTP/1.1 akış sunucusunu başlatır.
@@ -107,15 +106,17 @@ class LocalHttpStreamServer(
         stop()
 
         activePin = pin.trim()
+        activePort = port
         seqCounter.set(0L)
         latestFrame = null
         currentFps = 0.0
         fpsWindowStartMs = System.currentTimeMillis()
         fpsWindowFrames = 0
         activeViewers.clear()
+        activeViewerCountCache = 0
         lastReportedViewers = emptyList()
 
-        val socket = try {
+        val initialSocket = try {
             ServerSocket().apply {
                 reuseAddress = true
                 bind(InetSocketAddress(port))
@@ -125,18 +126,53 @@ class LocalHttpStreamServer(
             return
         }
 
-        serverSocket = socket
+        serverSocket = initialSocket
         val executor = Executors.newCachedThreadPool()
         workerExecutor = executor
         running.set(true)
 
         val thread = Thread({
-            while (running.get() && !socket.isClosed) {
+            var currentServer = initialSocket
+            while (running.get()) {
                 try {
-                    val client = socket.accept()
+                    if (currentServer.isClosed) {
+                        try {
+                            Thread.sleep(300L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        if (!running.get()) break
+                        val rebound = ServerSocket().apply {
+                            reuseAddress = true
+                            bind(InetSocketAddress(activePort))
+                        }
+                        serverSocket = rebound
+                        currentServer = rebound
+                    }
+                    val client = currentServer.accept()
                     executor.execute { handleClient(client) }
                 } catch (err: Exception) {
-                    if (running.get() && !socket.isClosed) {
+                    if (!running.get()) break
+                    if (currentServer.isClosed) {
+                        try {
+                            Thread.sleep(300L)
+                        } catch (_: InterruptedException) {
+                            break
+                        }
+                        if (!running.get()) break
+                        val rebound = runCatching {
+                            ServerSocket().apply {
+                                reuseAddress = true
+                                bind(InetSocketAddress(activePort))
+                            }
+                        }.getOrNull()
+                        if (rebound != null) {
+                            serverSocket = rebound
+                            currentServer = rebound
+                        } else {
+                            listener?.onError("Sunucu yeniden bağlama hatası: ${err.message}")
+                        }
+                    } else {
                         listener?.onError("Bağlantı kabul hatası: ${err.message}")
                     }
                 }
@@ -219,6 +255,7 @@ class LocalHttpStreamServer(
         exec?.shutdownNow()
 
         activeViewers.clear()
+        activeViewerCountCache = 0
         if (lastReportedViewers.isNotEmpty()) {
             lastReportedViewers = emptyList()
             listener?.onViewersChanged(emptyList())
@@ -424,6 +461,7 @@ class LocalHttpStreamServer(
                 return false
             }
             activeViewers[viewerId] = ViewerSlot(ip = ip, lastSeenMs = nowMs)
+            activeViewerCountCache = activeViewers.size
         }
         pruneAndNotifyViewers(nowMs)
         return true
@@ -433,6 +471,7 @@ class LocalHttpStreamServer(
         val currentList = synchronized(activeViewers) {
             val cutoff = nowMs - VIEWER_EXPIRY_MS
             activeViewers.entries.removeIf { it.value.lastSeenMs < cutoff }
+            activeViewerCountCache = activeViewers.size
             activeViewers.values.map { it.ip }.sorted()
         }
         if (currentList != lastReportedViewers) {

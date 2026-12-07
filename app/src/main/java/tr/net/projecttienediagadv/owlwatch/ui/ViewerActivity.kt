@@ -23,6 +23,7 @@ import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceHolder
 import android.view.View
+import android.view.WindowManager
 import android.view.inputmethod.EditorInfo
 import android.view.inputmethod.InputMethodManager
 import android.widget.EditText
@@ -328,6 +329,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     override fun onDestroy() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         stopActiveViewerClients()
         lastJpegBytes = null
         releaseReusableBitmap()
@@ -628,6 +630,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         stopActiveViewerClients()
         closedNetworkTransport?.stopDiscovery()
 
+        window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         isConnectedToStream = true
         hasReceivedFirstFrame = false
         isMicActive = false
@@ -1254,6 +1257,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun disconnectToSetup() {
+        window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         stopActiveViewerClients()
         lastJpegBytes = null
         releaseReusableBitmap()
