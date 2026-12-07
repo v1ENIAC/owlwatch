@@ -206,8 +206,7 @@ class OwlwatchPreferences(
     }
 
     private fun saveConnectionHistory(modeKey: String, list: List<ConnectionHistoryEntry>) {
-        val serialized = list.take(MAX_HISTORY_PER_MODE).joinToString("
-") { encodeHistoryLine(it) }
+        val serialized = list.take(MAX_HISTORY_PER_MODE).joinToString("\n") { encodeHistoryLine(it) }
         prefs.edit().putString(historyKeyFor(modeKey), serialized).apply()
     }
 
