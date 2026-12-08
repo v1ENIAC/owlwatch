@@ -66,6 +66,7 @@ class CloudFrameBroadcaster(
     private val lastRttMs = AtomicLong(0L)
     private val lock = Any()
     private val preferences = OwlwatchPreferences(context.applicationContext)
+    private var localStandby = LocalCaptureStandby(preferences.idleSleepSeconds * 1_000L)
 
     @Volatile
     private var flashEnabled: Boolean = false
@@ -128,6 +129,7 @@ class CloudFrameBroadcaster(
         activeToken = normalizedToken
         activeLocalFrameSink = localFrameSink
         activeHasConsumers = hasActiveConsumers
+        localStandby = LocalCaptureStandby(preferences.idleSleepSeconds * 1_000L)
         activeSpec = resolveQualitySpec(initialPreset)
         activeUseFrontCamera = useFrontCamera
         flashEnabled = false
@@ -296,7 +298,7 @@ class CloudFrameBroadcaster(
                 try {
                     val nowMs = SystemClock.elapsedRealtime()
                     val prevMs = lastCapturedAtMs.get()
-                    val effectiveCaptureIntervalMs = computeEffectiveCaptureIntervalMs()
+                    val effectiveCaptureIntervalMs = computeEffectiveCaptureIntervalMs(nowMs)
                     if (latestYuvFrame.get() == null && (nowMs - prevMs) >= effectiveCaptureIntervalMs) {
                         val slot = nv21PoolIdx
                         val nv21 = yuv420888ToNv21(image, nv21Pool[slot])
@@ -422,10 +424,10 @@ class CloudFrameBroadcaster(
         }
     }
 
-    private fun computeEffectiveCaptureIntervalMs(): Long {
+    private fun computeEffectiveCaptureIntervalMs(nowMs: Long): Long {
         val consumersCheck = activeHasConsumers
-        if (activeToken.isEmpty() && consumersCheck != null && !consumersCheck.invoke()) {
-            return IDLE_STANDBY_INTERVAL_MS
+        if (activeToken.isEmpty() && consumersCheck != null) {
+            localStandby.captureIntervalMs(nowMs, hasViewers = consumersCheck())?.let { return it }
         }
         if (preferences.fpsLimitUnlocked) {
             return UNLIMITED_CAPTURE_INTERVAL_MS
@@ -620,7 +622,6 @@ class CloudFrameBroadcaster(
 
     companion object {
         private const val UNLIMITED_CAPTURE_INTERVAL_MS = 0L
-        private const val IDLE_STANDBY_INTERVAL_MS = 250L
         private const val IDLE_POLL_MS = 12L
         private const val UPLOAD_WORKER_COUNT = 2
         private const val HIGH_RTT_THRESHOLD_MS = 180L

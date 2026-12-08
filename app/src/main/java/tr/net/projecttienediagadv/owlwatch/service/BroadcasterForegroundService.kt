@@ -4,474 +4,345 @@ import android.Manifest
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
+import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
 import android.net.NetworkCapabilities
-import android.net.wifi.WifiManager
-import android.os.Binder
+import android.net.NetworkRequest
 import android.os.Build
 import android.os.Handler
 import android.os.IBinder
 import android.os.Looper
+import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import tr.net.projecttienediagadv.owlwatch.R
+import tr.net.projecttienediagadv.owlwatch.data.OwlwatchPreferences
+import tr.net.projecttienediagadv.owlwatch.net.ClosedNetworkTransport
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetry
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetryMonitor
+import tr.net.projecttienediagadv.owlwatch.power.OemBatteryHelper
 import tr.net.projecttienediagadv.owlwatch.power.ThermalAndPowerManager
-import tr.net.projecttienediagadv.owlwatch.power.ThermalLevel
-import tr.net.projecttienediagadv.owlwatch.power.ThermalMitigationAction
+import tr.net.projecttienediagadv.owlwatch.ui.BroadcasterActivity
+import tr.net.projecttienediagadv.owlwatch.ui.MainActivity.BroadcastMode
+import tr.net.projecttienediagadv.owlwatch.ui.SettingsActivity
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
-import java.nio.charset.StandardCharsets
 
-import java.util.concurrent.atomic.AtomicBoolean
-import java.util.concurrent.atomic.AtomicInteger
-import java.util.concurrent.atomic.AtomicLong
-
-/**
- * Ekran tamamen kapalıyken (IPS LCD ve AMOLED cihazlarda) kesintisiz kamera yayını
- * sağlayan ön plan servisi.
- *
- * - API 34+ için `FOREGROUND_SERVICE_TYPE_CAMERA | MICROPHONE | CONNECTED_DEVICE`
- *   uyumludur (izin durumuna göre güvenli maskeleme ile), API 28–33 için güvenli geri dönüş yapar.
- * - Bağlı izleyici sayısı 0'a düştüğünde yapılandırılabilir süre (varsayılan 60 sn) sonunda
- *   kamerayı otomatik uykuya (idle sleep) alarak pil tüketimini düşürür; yeni izleyici
- *   bağlandığında kamerayı anında uyandırır.
- */
+/** The user-started service owns the broadcast even when its screen is gone. */
 class BroadcasterForegroundService : Service() {
+    data class State(
+        val mode: BroadcastMode? = null,
+        val port: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT,
+        val useFrontCamera: Boolean = false,
+        val viewers: List<String> = emptyList(),
+        val telemetry: BatteryTelemetry? = null,
+        val status: String? = null
+    )
 
-    /**
-     * Kamera / kodlayıcı yaşam döngüsünü ve telemetri olaylarını yöneten dış katman kancası.
-     */
-    interface BroadcastController {
-        fun onWakeCameraAndEncoder()
-        fun onSleepCameraAndEncoder()
-        fun onThermalMitigation(level: ThermalLevel, action: ThermalMitigationAction) {}
-        fun onBatteryTelemetryUpdated(telemetry: BatteryTelemetry) {}
-    }
-
-    inner class LocalBinder : Binder() {
-        fun getService(): BroadcasterForegroundService = this@BroadcasterForegroundService
-    }
-
-    private val binder = LocalBinder()
     private val mainHandler = Handler(Looper.getMainLooper())
-    private val activeViewerCount = AtomicInteger(0)
-    private val cameraSleeping = AtomicBoolean(false)
-    private val foregroundStarted = AtomicBoolean(false)
-
-    private lateinit var thermalAndPowerManager: ThermalAndPowerManager
-    private lateinit var batteryTelemetryMonitor: BatteryTelemetryMonitor
-
-    @Volatile
-    private var controller: BroadcastController? = null
-
-    @Volatile
-    private var idleSleepTimeoutMs: Long = DEFAULT_IDLE_SLEEP_TIMEOUT_MS
-
-    @Volatile
-    private var lastTelemetry: BatteryTelemetry? = null
-
-    @Volatile
+    private val connectivityManager by lazy { getSystemService(ConnectivityManager::class.java) }
+    private val powerManager by lazy { ThermalAndPowerManager(applicationContext) }
+    private val batteryMonitor by lazy { BatteryTelemetryMonitor(applicationContext, powerManager) }
+    private var session: BroadcastSession? = null
+    private var wifiCallback: ConnectivityManager.NetworkCallback? = null
     private var keepAliveThread: Thread? = null
+    private var latestStartId = 0
 
-    private val keepAliveTick = AtomicLong(0L)
-
-    private val idleSleepRunnable = Runnable {
-        if (activeViewerCount.get() == 0 && cameraSleeping.compareAndSet(false, true)) {
-            controller?.onSleepCameraAndEncoder()
-            updateNotification(isSleeping = true)
+    private val renewPowerLocks = object : Runnable {
+        override fun run() {
+            if (session == null) return
+            powerManager.refreshLocksIfNeeded()
+            mainHandler.postDelayed(this, LOCK_REFRESH_INTERVAL_MS)
         }
     }
 
-    override fun onCreate() {
-        super.onCreate()
-        ensureNotificationChannel()
-        thermalAndPowerManager = ThermalAndPowerManager(applicationContext)
-        batteryTelemetryMonitor = BatteryTelemetryMonitor(
-            context = applicationContext,
-            thermalAndPowerManager = thermalAndPowerManager
-        )
-    }
+    @Volatile
+    private var wifiNetwork: Network? = null
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    override fun onBind(intent: Intent?): IBinder? = null
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
-        intent?.getLongExtra(EXTRA_IDLE_TIMEOUT_MS, -1L)?.let { requested ->
-            if (requested >= MIN_IDLE_SLEEP_TIMEOUT_MS) {
-                idleSleepTimeoutMs = requested
-            }
-        }
-
+        latestStartId = startId
         when (intent?.action) {
-            ACTION_STOP_BROADCAST -> {
-                stopBroadcastAndSelf()
-                return START_NOT_STICKY
-            }
-
-            ACTION_VIEWER_CONNECTED -> {
-                ensureForegroundRunning()
-                onViewerConnected()
-            }
-
-            ACTION_VIEWER_DISCONNECTED -> {
-                ensureForegroundRunning()
-                onViewerDisconnected()
-            }
-
-            else -> {
-                ensureForegroundRunning()
-                if (activeViewerCount.get() == 0) {
-                    scheduleIdleSleep()
-                }
-            }
+            ACTION_START_BROADCAST -> if (session == null) startBroadcast(intent)
+            ACTION_STOP_BROADCAST -> stopBroadcast()
+            else -> if (session == null) stopSelf(startId)
         }
-
-        return START_STICKY
+        return START_NOT_STICKY
     }
 
     override fun onDestroy() {
-        stopWifiKeepAliveLoop()
-        mainHandler.removeCallbacks(idleSleepRunnable)
-        batteryTelemetryMonitor.stop()
-        thermalAndPowerManager.release()
-        controller = null
-        foregroundStarted.set(false)
+        releaseBroadcast()
         super.onDestroy()
     }
 
-    fun setBroadcastController(broadcastController: BroadcastController?) {
-        controller = broadcastController
-    }
-
-    fun setIdleSleepTimeoutMs(timeoutMs: Long) {
-        idleSleepTimeoutMs = timeoutMs.coerceAtLeast(MIN_IDLE_SLEEP_TIMEOUT_MS)
-        if (activeViewerCount.get() == 0 && !cameraSleeping.get()) {
-            scheduleIdleSleep()
-        }
-    }
-
-    fun getIdleSleepTimeoutMs(): Long = idleSleepTimeoutMs
-
-    fun getActiveViewerCount(): Int = activeViewerCount.get()
-
-    fun isCameraSleeping(): Boolean = cameraSleeping.get()
-
-    fun getLatestBatteryTelemetry(): BatteryTelemetry? = lastTelemetry
-
-    /**
-     * Yeni bir izleyici bağlandığında bekleyen uyku zamanlayıcısını iptal eder ve
-     * kamera uyku modundaysa anında uyandırır.
-     */
-    fun onViewerConnected() {
-        mainHandler.removeCallbacks(idleSleepRunnable)
-        activeViewerCount.incrementAndGet()
-        if (cameraSleeping.compareAndSet(true, false)) {
-            controller?.onWakeCameraAndEncoder()
-        }
-        updateNotification(isSleeping = false)
-    }
-
-    /**
-     * Bir izleyici ayrıldığında aktif sayacı azaltır; 0'a ulaşırsa boşta uyku zamanlayıcısını başlatır.
-     */
-    fun onViewerDisconnected() {
-        val remaining = activeViewerCount.updateAndGet { current ->
-            (current - 1).coerceAtLeast(0)
-        }
-        if (remaining == 0) {
-            scheduleIdleSleep()
-        }
-        updateNotification(isSleeping = cameraSleeping.get())
-    }
-
-    /**
-     * Aktif izleyici sayısını doğrudan senkronize eder.
-     */
-    fun updateViewerCount(count: Int) {
-        val normalized = count.coerceAtLeast(0)
-        activeViewerCount.set(normalized)
-        if (normalized > 0) {
-            mainHandler.removeCallbacks(idleSleepRunnable)
-            if (cameraSleeping.compareAndSet(true, false)) {
-                controller?.onWakeCameraAndEncoder()
-            }
-            updateNotification(isSleeping = false)
-        } else {
-            scheduleIdleSleep()
-            updateNotification(isSleeping = cameraSleeping.get())
-        }
-    }
-
-    private fun ensureForegroundRunning() {
-        if (foregroundStarted.getAndSet(true)) return
-
-        val serviceType = resolveForegroundServiceTypes()
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE && serviceType == 0) {
-            foregroundStarted.set(false)
+    private fun startBroadcast(intent: Intent) {
+        val mode = BroadcastMode.entries.firstOrNull { it.name == intent.getStringExtra(EXTRA_MODE) }
+        if (mode == null) {
+            stopSelf(latestStartId)
             return
         }
+        val port = intent.getIntExtra(EXTRA_PORT, ClosedNetworkTransport.DEFAULT_STREAM_PORT)
+        val useFrontCamera = intent.getBooleanExtra(EXTRA_FRONT_CAMERA, false)
+        lateinit var startedSession: BroadcastSession
+        try {
+            ensureNotificationChannel()
+            val initialState = State(mode = mode, port = port, useFrontCamera = useFrontCamera)
+            ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(initialState), serviceType(mode))
+            mutableState.value = initialState
 
-        val notification = buildNotification(isSleeping = cameraSleeping.get())
-        val started = runCatching {
-            ServiceCompat.startForeground(
-                this,
-                NOTIFICATION_ID,
-                notification,
-                serviceType
+            startedSession = BroadcastSession(
+                context = applicationContext,
+                mode = mode,
+                pin = intent.getStringExtra(EXTRA_PIN).orEmpty(),
+                port = port,
+                useFrontCamera = useFrontCamera,
+                preferences = OwlwatchPreferences(applicationContext),
+                batteryMonitor = batteryMonitor,
+                onViewersChanged = { viewers ->
+                    mainHandler.post {
+                        if (session === startedSession && viewers != state.value.viewers) {
+                            mutableState.value = state.value.copy(viewers = viewers)
+                            getSystemService(NotificationManager::class.java)
+                                ?.notify(NOTIFICATION_ID, buildNotification(state.value))
+                        }
+                    }
+                },
+                onStatus = { message, fatal ->
+                    mainHandler.post {
+                        if (session === startedSession) {
+                            if (fatal) {
+                                Log.w(TAG, message)
+                                stopBroadcast(message)
+                            } else {
+                                mutableState.value = state.value.copy(status = message)
+                            }
+                        }
+                    }
+                }
             )
-            true
-        }.getOrElse {
-            foregroundStarted.set(false)
-            stopSelf()
-            false
-        }
-        if (!started) return
+            session = startedSession
+            if (!powerManager.acquirePartialWakeLock()) {
+                Log.w(TAG, "CPU wake lock could not be acquired")
+            }
+            powerManager.startMonitoring { _, _, _ -> }
+            mainHandler.postDelayed(renewPowerLocks, LOCK_REFRESH_INTERVAL_MS)
+            batteryMonitor.start { telemetry ->
+                mainHandler.post {
+                    if (session === startedSession) {
+                        mutableState.value = state.value.copy(telemetry = telemetry)
+                    }
+                }
+            }
 
-        thermalAndPowerManager.acquirePartialWakeLock()
-        thermalAndPowerManager.startMonitoring { level, action, _ ->
-            controller?.onThermalMitigation(level, action)
-            if (action.pauseCapture && cameraSleeping.compareAndSet(false, true)) {
-                controller?.onSleepCameraAndEncoder()
-                updateNotification(isSleeping = true)
+            startedSession.start()
+            if (mode != BroadcastMode.BLUETOOTH) {
+                watchWifi(startedSession)
+                startKeepAlive()
+            }
+            Log.i(TAG, "Started ${mode.name}; battery optimization exemption: ${OemBatteryHelper.isIgnoringBatteryOptimizations(this)}")
+        } catch (error: Exception) {
+            Log.e(TAG, "Broadcast could not start", error)
+            stopBroadcast(error.localizedMessage ?: getString(R.string.broadcaster_network_start_failed))
+        }
+    }
+
+    private fun watchWifi(startedSession: BroadcastSession) {
+        val manager = connectivityManager ?: return
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            private var lastLink: Pair<Network, List<Inet4Address>>? = null
+
+            override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+                if (session !== startedSession) return
+                val addresses = properties.linkAddresses.mapNotNull { it.address as? Inet4Address }
+                if (addresses.isEmpty()) return
+                val link = network to addresses
+                if (link == lastLink) return
+                lastLink = link
+                wifiNetwork = network
+                startedSession.refreshDiscovery()
+                Log.d(TAG, "Wi-Fi link ready")
+            }
+
+            override fun onLost(network: Network) {
+                if (session === startedSession && wifiNetwork == network) {
+                    wifiNetwork = null
+                    lastLink = null
+                    Log.d(TAG, "Wi-Fi link lost")
+                }
             }
         }
-        batteryTelemetryMonitor.start { telemetry ->
-            lastTelemetry = telemetry
-            controller?.onBatteryTelemetryUpdated(telemetry)
-        }
-        startWifiKeepAliveLoop()
+        runCatching { manager.registerNetworkCallback(request, callback, mainHandler) }
+            .onSuccess { wifiCallback = callback }
+            .onFailure { Log.w(TAG, "Wi-Fi callback could not be registered", it) }
     }
 
-    private fun scheduleIdleSleep() {
-        mainHandler.removeCallbacks(idleSleepRunnable)
-        mainHandler.postDelayed(idleSleepRunnable, idleSleepTimeoutMs)
-    }
-
-    private fun startWifiKeepAliveLoop() {
-        stopWifiKeepAliveLoop()
-        keepAliveTick.set(0L)
-        val thread = Thread({
-            while (foregroundStarted.get() && !Thread.currentThread().isInterrupted) {
+    private fun startKeepAlive() {
+        keepAliveThread = Thread({
+            var tick = 0
+            while (!Thread.currentThread().isInterrupted) {
                 try {
                     Thread.sleep(WIFI_KEEPALIVE_INTERVAL_MS)
+                    tick++
+                    val network = wifiNetwork ?: continue
+                    val gateway = connectivityManager?.getLinkProperties(network)?.routes
+                        ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
+                        ?.gateway
+                    val target = gateway ?: InetAddress.getByName("255.255.255.255")
+                    DatagramSocket().use { socket ->
+                        if (gateway == null) socket.broadcast = true
+                        network.bindSocket(socket)
+                        val packet = DatagramPacket(
+                            WIFI_KEEPALIVE_PAYLOAD, WIFI_KEEPALIVE_PAYLOAD.size, target, WIFI_KEEPALIVE_PORT
+                        )
+                        socket.send(packet)
+                    }
                 } catch (_: InterruptedException) {
                     break
+                } catch (error: Exception) {
+                    if (tick % 20 == 1) Log.d(TAG, "Wi-Fi keep-alive could not be sent", error)
                 }
-                if (!foregroundStarted.get()) break
-                sendWifiKeepAlivePacket()
             }
         }, "OwlwatchWifiKeepalive").apply {
             isDaemon = true
             start()
         }
-        keepAliveThread = thread
     }
 
-    private fun stopWifiKeepAliveLoop() {
-        val thread = keepAliveThread
-        keepAliveThread = null
-        thread?.interrupt()
-    }
-
-    private fun resolveActiveGatewayIpv4(): InetAddress? {
-        runCatching {
-            val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            if (cm != null) {
-                @Suppress("DEPRECATION")
-                val wifiNet = cm.allNetworks.firstOrNull { net ->
-                    val caps = cm.getNetworkCapabilities(net)
-                    caps != null &&
-                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
-                }
-                val candidateNets = listOfNotNull(wifiNet, cm.activeNetwork).distinct()
-                for (net in candidateNets) {
-                    val linkProps = cm.getLinkProperties(net) ?: continue
-                    val routeGateway = linkProps.routes
-                        .firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
-                        ?.gateway
-                    if (routeGateway is Inet4Address) return routeGateway
-                }
-            }
-        }
-        return runCatching {
-            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
-            @Suppress("DEPRECATION")
-            val gwInt = wm?.dhcpInfo?.gateway ?: 0
-            if (gwInt == 0) null else InetAddress.getByAddress(
-                byteArrayOf(
-                    (gwInt and 0xff).toByte(),
-                    ((gwInt shr 8) and 0xff).toByte(),
-                    ((gwInt shr 16) and 0xff).toByte(),
-                    ((gwInt shr 24) and 0xff).toByte()
-                )
-            )
-        }.getOrNull()
-    }
-
-    private fun sendWifiKeepAlivePacket() {
-        try {
-            if (!foregroundStarted.get()) return
-            val tick = keepAliveTick.incrementAndGet()
-            val gatewayAddr = resolveActiveGatewayIpv4()
-            runCatching {
-                val payload = WIFI_KEEPALIVE_PAYLOAD.toByteArray(StandardCharsets.UTF_8)
-                val targetAddr = gatewayAddr ?: InetAddress.getByName("255.255.255.255")
-                DatagramSocket().use { socket ->
-                    if (gatewayAddr == null) {
-                        socket.broadcast = true
-                    }
-                    socket.soTimeout = 300
-                    socket.send(DatagramPacket(payload, payload.size, targetAddr, WIFI_KEEPALIVE_PORT))
-                }
-            }
-            if (gatewayAddr != null && tick % 4L == 0L) {
-                runCatching { gatewayAddr.isReachable(200) }
-            }
-            if (tick % 20L == 0L) {
-                runCatching { thermalAndPowerManager.refreshLocksIfNeeded() }
-            }
-        } catch (t: Throwable) {
-            if (t is Error && t !is AssertionError) throw t
-        }
-    }
-
-    private fun stopBroadcastAndSelf() {
-        stopWifiKeepAliveLoop()
-        mainHandler.removeCallbacks(idleSleepRunnable)
-        if (!cameraSleeping.getAndSet(true)) {
-            controller?.onSleepCameraAndEncoder()
-        }
-        batteryTelemetryMonitor.stop()
-        thermalAndPowerManager.release()
+    private fun stopBroadcast(message: String? = null) {
+        releaseBroadcast()
+        mutableState.value = State(status = message)
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
-        foregroundStarted.set(false)
-        stopSelf()
+        stopSelf(latestStartId)
     }
 
-    private fun resolveForegroundServiceTypes(): Int {
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
-            return 0
+    private fun releaseBroadcast() {
+        mainHandler.removeCallbacks(renewPowerLocks)
+        keepAliveThread?.interrupt()
+        keepAliveThread = null
+        wifiCallback?.let { callback ->
+            runCatching { connectivityManager?.unregisterNetworkCallback(callback) }
         }
-
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            var mask = 0
-            if (hasPermission(Manifest.permission.CAMERA)) {
-                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-            }
-            if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
-                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            }
-            if (hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
-                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-            }
-            return mask
+        wifiCallback = null
+        wifiNetwork = null
+        val activeSession = session ?: return
+        session = null
+        try {
+            activeSession.stop()
+        } finally {
+            batteryMonitor.stop()
+            powerManager.release()
+            mutableState.value = State()
         }
-
-        // API 29–33: yalnızca çalışma zamanında onaylı izinlerin karşılığı olan FGS tiplerini ekle.
-        var mask = 0
-        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-            if (hasPermission(Manifest.permission.CAMERA)) {
-                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
-            }
-            if (hasPermission(Manifest.permission.RECORD_AUDIO)) {
-                mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_MICROPHONE
-            }
-        }
-        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S || hasPermission(Manifest.permission.BLUETOOTH_CONNECT)) {
-            mask = mask or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
-        }
-        return mask
     }
 
-    private fun hasPermission(permission: String): Boolean {
-        return ContextCompat.checkSelfPermission(this, permission) ==
-            PackageManager.PERMISSION_GRANTED
+    private fun serviceType(mode: BroadcastMode): Int {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return 0
+        var types = ServiceInfo.FOREGROUND_SERVICE_TYPE_CAMERA
+        if (mode == BroadcastMode.BLUETOOTH &&
+            (Build.VERSION.SDK_INT < Build.VERSION_CODES.S ||
+                ContextCompat.checkSelfPermission(this, Manifest.permission.BLUETOOTH_CONNECT) ==
+                PackageManager.PERMISSION_GRANTED)
+        ) {
+            types = types or ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE
+        }
+        return types
     }
 
     private fun ensureNotificationChannel() {
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        val existing = manager.getNotificationChannel(NOTIFICATION_CHANNEL_ID)
-        if (existing != null) return
-
-        val channel = NotificationChannel(
-            NOTIFICATION_CHANNEL_ID,
-            "Owlwatch Yayın Servisi",
-            NotificationManager.IMPORTANCE_LOW
-        ).apply {
-            description = "Ekran kapalıyken kesintisiz kamera yayını ve pil koruma durumu"
-            setShowBadge(false)
-            enableLights(false)
-            enableVibration(false)
-        }
-        manager.createNotificationChannel(channel)
+        getSystemService(NotificationManager::class.java)?.createNotificationChannel(
+            NotificationChannel(NOTIFICATION_CHANNEL_ID, "Owlwatch Yayın Servisi", NotificationManager.IMPORTANCE_LOW)
+        )
     }
 
-    private fun buildNotification(isSleeping: Boolean): Notification {
-        val viewers = activeViewerCount.get()
-        val contentText = when {
-            isSleeping -> "İzleyici bekleniyor • Kamera pil koruma uykusunda"
-            viewers > 0 -> "Yayın aktif • $viewers izleyici bağlı"
-            else -> "Yayın hazır • İzleyici bekleniyor"
+    private fun buildNotification(currentState: State): Notification {
+        val mode = requireNotNull(currentState.mode)
+        val pendingFlags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        val openBroadcast = PendingIntent.getActivity(
+            this, 0,
+            BroadcasterActivity.createIntent(this, mode).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+            pendingFlags
+        )
+        val stop = PendingIntent.getService(this, 1, createStopIntent(this), pendingFlags)
+        val status = if (currentState.viewers.isEmpty()) {
+            getString(R.string.broadcaster_notification_waiting)
+        } else {
+            getString(R.string.broadcaster_notification_viewers, currentState.viewers.size)
         }
-
         return NotificationCompat.Builder(this, NOTIFICATION_CHANNEL_ID)
             .setSmallIcon(android.R.drawable.presence_video_online)
             .setContentTitle("Owlwatch Yayıncı")
-            .setContentText(contentText)
+            .setContentText(status)
+            .setContentIntent(openBroadcast)
             .setOngoing(true)
             .setSilent(true)
-            .setPriority(NotificationCompat.PRIORITY_LOW)
             .setCategory(NotificationCompat.CATEGORY_SERVICE)
+            .addAction(0, getString(R.string.broadcaster_btn_stop), stop)
+            .apply {
+                if (mode != BroadcastMode.BLUETOOTH &&
+                    !OemBatteryHelper.isIgnoringBatteryOptimizations(this@BroadcasterForegroundService)
+                ) {
+                    val openSettings = PendingIntent.getActivity(
+                        this@BroadcasterForegroundService, 2,
+                        Intent(this@BroadcasterForegroundService, SettingsActivity::class.java),
+                        pendingFlags
+                    )
+                    addAction(0, getString(R.string.broadcaster_power_settings), openSettings)
+                }
+            }
             .build()
     }
 
-    private fun updateNotification(isSleeping: Boolean) {
-        if (!foregroundStarted.get()) return
-        val manager = getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager ?: return
-        manager.notify(NOTIFICATION_ID, buildNotification(isSleeping))
-    }
-
     companion object {
-        const val ACTION_START_BROADCAST =
-            "tr.net.projecttienediagadv.owlwatch.action.START_BROADCAST"
-        const val ACTION_STOP_BROADCAST =
-            "tr.net.projecttienediagadv.owlwatch.action.STOP_BROADCAST"
-        const val ACTION_VIEWER_CONNECTED =
-            "tr.net.projecttienediagadv.owlwatch.action.VIEWER_CONNECTED"
-        const val ACTION_VIEWER_DISCONNECTED =
-            "tr.net.projecttienediagadv.owlwatch.action.VIEWER_DISCONNECTED"
-
-        const val EXTRA_IDLE_TIMEOUT_MS = "extra_idle_timeout_ms"
-
-        const val DEFAULT_IDLE_SLEEP_TIMEOUT_MS = 60_000L
-        const val MIN_IDLE_SLEEP_TIMEOUT_MS = 5_000L
-
-        const val NOTIFICATION_CHANNEL_ID = "owlwatch_broadcaster_channel"
-        const val NOTIFICATION_ID = 4101
+        private const val TAG = "OwlwatchBroadcast"
+        private const val ACTION_START_BROADCAST = "tr.net.projecttienediagadv.owlwatch.action.START_BROADCAST"
+        private const val ACTION_STOP_BROADCAST = "tr.net.projecttienediagadv.owlwatch.action.STOP_BROADCAST"
+        private const val EXTRA_MODE = "extra_mode"
+        private const val EXTRA_PIN = "extra_pin"
+        private const val EXTRA_PORT = "extra_port"
+        private const val EXTRA_FRONT_CAMERA = "extra_front_camera"
+        private const val NOTIFICATION_CHANNEL_ID = "owlwatch_broadcaster_channel"
+        private const val NOTIFICATION_ID = 4101
+        private const val LOCK_REFRESH_INTERVAL_MS = 30_000L
         private const val WIFI_KEEPALIVE_INTERVAL_MS = 1_500L
         private const val WIFI_KEEPALIVE_PORT = 41892
-        private const val WIFI_KEEPALIVE_PAYLOAD = "OWLWATCH_KEEPALIVE"
+        private val WIFI_KEEPALIVE_PAYLOAD = "OWLWATCH_KEEPALIVE".encodeToByteArray()
+
+        private val mutableState = MutableStateFlow(State())
+        val state: StateFlow<State> = mutableState.asStateFlow()
 
         fun createStartIntent(
             context: Context,
-            idleTimeoutMs: Long = DEFAULT_IDLE_SLEEP_TIMEOUT_MS
+            mode: BroadcastMode,
+            pin: String,
+            port: Int,
+            useFrontCamera: Boolean
         ): Intent = Intent(context, BroadcasterForegroundService::class.java).apply {
             action = ACTION_START_BROADCAST
-            putExtra(EXTRA_IDLE_TIMEOUT_MS, idleTimeoutMs)
+            putExtra(EXTRA_MODE, mode.name)
+            putExtra(EXTRA_PIN, pin)
+            putExtra(EXTRA_PORT, port)
+            putExtra(EXTRA_FRONT_CAMERA, useFrontCamera)
         }
 
         fun createStopIntent(context: Context): Intent =
-            Intent(context, BroadcasterForegroundService::class.java).apply {
-                action = ACTION_STOP_BROADCAST
-            }
+            Intent(context, BroadcasterForegroundService::class.java).setAction(ACTION_STOP_BROADCAST)
     }
 }
