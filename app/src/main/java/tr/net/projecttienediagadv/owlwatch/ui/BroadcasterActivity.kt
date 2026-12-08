@@ -89,7 +89,6 @@ class BroadcasterActivity : AppCompatActivity() {
     private var activeRemotePort: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT
     private var remoteEndpoint: String = ""
     private var isBroadcasting: Boolean = false
-    private var savedWindowBrightness: Float = WindowManager.LayoutParams.BRIGHTNESS_OVERRIDE_NONE
 
     private val connectedViewerRows = mutableListOf<ConnectedViewerRow>()
 
@@ -233,7 +232,7 @@ class BroadcasterActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
-        restoreWindowBrightness()
+        disableBroadcastKeepScreenOn()
         cloudFrameBroadcaster?.stop()
         cloudFrameBroadcaster = null
         localHttpStreamServer?.stop()
@@ -878,7 +877,7 @@ class BroadcasterActivity : AppCompatActivity() {
         }
 
         isBroadcasting = true
-        applyMinimumBroadcastBrightness()
+        enableBroadcastKeepScreenOn()
         binding.tvActiveModeBadge.text = resolveModeShortName()
         binding.tvActiveCamBadge.setText(if (useFrontCamera) R.string.camera_front else R.string.camera_rear)
         binding.tvActiveStreamStats.text = getString(R.string.broadcaster_status_live, resolveModeLabel())
@@ -886,27 +885,20 @@ class BroadcasterActivity : AppCompatActivity() {
         renderStage()
     }
 
-    private fun applyMinimumBroadcastBrightness() {
+    private fun enableBroadcastKeepScreenOn() {
         runCatching {
             window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            val lp = window.attributes
-            savedWindowBrightness = lp.screenBrightness
-            lp.screenBrightness = 0.01f
-            window.attributes = lp
         }
     }
 
-    private fun restoreWindowBrightness() {
+    private fun disableBroadcastKeepScreenOn() {
         runCatching {
             window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-            val lp = window.attributes
-            lp.screenBrightness = savedWindowBrightness
-            window.attributes = lp
         }
     }
 
     private fun stopBroadcasting() {
-        restoreWindowBrightness()
+        disableBroadcastKeepScreenOn()
         cloudFrameBroadcaster?.stop()
         cloudFrameBroadcaster = null
         localHttpStreamServer?.stop()
