@@ -10,6 +10,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.NetworkCapabilities
 import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
@@ -29,10 +30,7 @@ import java.net.DatagramSocket
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.nio.charset.StandardCharsets
-import java.util.concurrent.Executors
-import java.util.concurrent.ScheduledExecutorService
-import java.util.concurrent.ScheduledFuture
-import java.util.concurrent.TimeUnit
+
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 import java.util.concurrent.atomic.AtomicLong
@@ -82,10 +80,7 @@ class BroadcasterForegroundService : Service() {
     private var lastTelemetry: BatteryTelemetry? = null
 
     @Volatile
-    private var keepAliveExecutor: ScheduledExecutorService? = null
-
-    @Volatile
-    private var keepAliveFuture: ScheduledFuture<*>? = null
+    private var keepAliveThread: Thread? = null
 
     private val keepAliveTick = AtomicLong(0L)
 
@@ -263,34 +258,49 @@ class BroadcasterForegroundService : Service() {
     private fun startWifiKeepAliveLoop() {
         stopWifiKeepAliveLoop()
         keepAliveTick.set(0L)
-        val executor = Executors.newSingleThreadScheduledExecutor { r ->
-            Thread(r, "OwlwatchWifiKeepalive").apply { isDaemon = true }
+        val thread = Thread({
+            while (foregroundStarted.get() && !Thread.currentThread().isInterrupted) {
+                try {
+                    Thread.sleep(WIFI_KEEPALIVE_INTERVAL_MS)
+                } catch (_: InterruptedException) {
+                    break
+                }
+                if (!foregroundStarted.get()) break
+                sendWifiKeepAlivePacket()
+            }
+        }, "OwlwatchWifiKeepalive").apply {
+            isDaemon = true
+            start()
         }
-        keepAliveExecutor = executor
-        keepAliveFuture = executor.scheduleAtFixedRate(
-            { sendWifiKeepAlivePacket() },
-            WIFI_KEEPALIVE_INTERVAL_MS,
-            WIFI_KEEPALIVE_INTERVAL_MS,
-            TimeUnit.MILLISECONDS
-        )
+        keepAliveThread = thread
     }
 
     private fun stopWifiKeepAliveLoop() {
-        keepAliveFuture?.cancel(true)
-        keepAliveFuture = null
-        keepAliveExecutor?.shutdownNow()
-        keepAliveExecutor = null
+        val thread = keepAliveThread
+        keepAliveThread = null
+        thread?.interrupt()
     }
 
     private fun resolveActiveGatewayIpv4(): InetAddress? {
         runCatching {
             val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            val activeNet = cm?.activeNetwork
-            val linkProps = if (activeNet != null) cm.getLinkProperties(activeNet) else null
-            val routeGateway = linkProps?.routes
-                ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
-                ?.gateway
-            if (routeGateway is Inet4Address) return routeGateway
+            if (cm != null) {
+                @Suppress("DEPRECATION")
+                val wifiNet = cm.allNetworks.firstOrNull { net ->
+                    val caps = cm.getNetworkCapabilities(net)
+                    caps != null &&
+                        caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                        !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                }
+                val candidateNets = listOfNotNull(wifiNet, cm.activeNetwork).distinct()
+                for (net in candidateNets) {
+                    val linkProps = cm.getLinkProperties(net) ?: continue
+                    val routeGateway = linkProps.routes
+                        .firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
+                        ?.gateway
+                    if (routeGateway is Inet4Address) return routeGateway
+                }
+            }
         }
         return runCatching {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
@@ -308,25 +318,29 @@ class BroadcasterForegroundService : Service() {
     }
 
     private fun sendWifiKeepAlivePacket() {
-        if (!foregroundStarted.get()) return
-        val tick = keepAliveTick.incrementAndGet()
-        val gatewayAddr = resolveActiveGatewayIpv4()
-        runCatching {
-            val payload = WIFI_KEEPALIVE_PAYLOAD.toByteArray(StandardCharsets.UTF_8)
-            val targetAddr = gatewayAddr ?: InetAddress.getByName("255.255.255.255")
-            DatagramSocket().use { socket ->
-                if (gatewayAddr == null) {
-                    socket.broadcast = true
+        try {
+            if (!foregroundStarted.get()) return
+            val tick = keepAliveTick.incrementAndGet()
+            val gatewayAddr = resolveActiveGatewayIpv4()
+            runCatching {
+                val payload = WIFI_KEEPALIVE_PAYLOAD.toByteArray(StandardCharsets.UTF_8)
+                val targetAddr = gatewayAddr ?: InetAddress.getByName("255.255.255.255")
+                DatagramSocket().use { socket ->
+                    if (gatewayAddr == null) {
+                        socket.broadcast = true
+                    }
+                    socket.soTimeout = 300
+                    socket.send(DatagramPacket(payload, payload.size, targetAddr, WIFI_KEEPALIVE_PORT))
                 }
-                socket.soTimeout = 300
-                socket.send(DatagramPacket(payload, payload.size, targetAddr, WIFI_KEEPALIVE_PORT))
             }
-        }
-        if (gatewayAddr != null && tick % 4L == 0L) {
-            runCatching { gatewayAddr.isReachable(200) }
-        }
-        if (tick % 20L == 0L) {
-            runCatching { thermalAndPowerManager.refreshLocksIfNeeded() }
+            if (gatewayAddr != null && tick % 4L == 0L) {
+                runCatching { gatewayAddr.isReachable(200) }
+            }
+            if (tick % 20L == 0L) {
+                runCatching { thermalAndPowerManager.refreshLocksIfNeeded() }
+            }
+        } catch (t: Throwable) {
+            if (t is Error && t !is AssertionError) throw t
         }
     }
 

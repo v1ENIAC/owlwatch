@@ -250,9 +250,7 @@ class ThermalAndPowerManager(private val context: Context) {
                     ).apply {
                         setReferenceCounted(false)
                     }.also { wakeLock = it }
-                    if (!wl.isHeld) {
-                        wl.acquire(DEFAULT_WAKE_LOCK_TIMEOUT_MS)
-                    }
+                    wl.acquire(DEFAULT_WAKE_LOCK_TIMEOUT_MS)
                 }
             }
             acquireWifiLockLocked()

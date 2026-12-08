@@ -9,6 +9,10 @@ import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.ServiceConnection
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.content.pm.PackageManager
 import android.content.res.ColorStateList
 import android.os.Build
@@ -89,6 +93,10 @@ class BroadcasterActivity : AppCompatActivity() {
     private var activeRemotePort: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT
     private var remoteEndpoint: String = ""
     private var isBroadcasting: Boolean = false
+    private var wifiConnectivityCallback: ConnectivityManager.NetworkCallback? = null
+
+    @Volatile
+    private var ignoreInitialWifiCallback: Boolean = false
 
     private val connectedViewerRows = mutableListOf<ConnectedViewerRow>()
 
@@ -234,6 +242,7 @@ class BroadcasterActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        unregisterBroadcastWifiCallback()
         disableBroadcastKeepScreenOn()
         cloudFrameBroadcaster?.stop()
         cloudFrameBroadcaster = null
@@ -879,6 +888,7 @@ class BroadcasterActivity : AppCompatActivity() {
         }
 
         isBroadcasting = true
+        registerBroadcastWifiCallback()
         enableBroadcastKeepScreenOn()
         binding.tvActiveModeBadge.text = resolveModeShortName()
         binding.tvActiveCamBadge.setText(if (useFrontCamera) R.string.camera_front else R.string.camera_rear)
@@ -899,7 +909,61 @@ class BroadcasterActivity : AppCompatActivity() {
         }
     }
 
+    private fun registerBroadcastWifiCallback() {
+        unregisterBroadcastWifiCallback()
+        val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        ignoreInitialWifiCallback = true
+        val request = NetworkRequest.Builder()
+            .addTransportType(NetworkCapabilities.TRANSPORT_WIFI)
+            .build()
+        val callback = object : ConnectivityManager.NetworkCallback() {
+            override fun onAvailable(network: Network) {
+                if (ignoreInitialWifiCallback) {
+                    ignoreInitialWifiCallback = false
+                    return
+                }
+                if (!isBroadcasting) return
+                runOnUiThread {
+                    if (!isBroadcasting) return@runOnUiThread
+                    when (selectedMode) {
+                        MainActivity.BroadcastMode.CLOSED_NETWORK -> {
+                            val pin = binding.etLocalPin.text?.toString()?.trim().orEmpty()
+                            val transport = closedNetworkTransport ?: ClosedNetworkTransport(this@BroadcasterActivity).also {
+                                closedNetworkTransport = it
+                            }
+                            transport.unregisterBroadcaster()
+                            transport.registerBroadcaster(
+                                serviceName = "Owlwatch-$pin",
+                                port = ClosedNetworkTransport.DEFAULT_STREAM_PORT,
+                                modeLabel = resolveModeLabel()
+                            )
+                        }
+
+                        MainActivity.BroadcastMode.REMOTE -> {
+                            if (!preferences.pinRemoteLocked) {
+                                remoteEndpoint = resolveLocalIpEndpoint(activeRemotePort)
+                                binding.tvRemoteIp.text = remoteEndpoint
+                            }
+                        }
+
+                        MainActivity.BroadcastMode.BLUETOOTH -> Unit
+                    }
+                }
+            }
+        }
+        wifiConnectivityCallback = callback
+        runCatching { cm.registerNetworkCallback(request, callback) }
+    }
+
+    private fun unregisterBroadcastWifiCallback() {
+        val callback = wifiConnectivityCallback ?: return
+        wifiConnectivityCallback = null
+        val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
+        runCatching { cm.unregisterNetworkCallback(callback) }
+    }
+
     private fun stopBroadcasting() {
+        unregisterBroadcastWifiCallback()
         disableBroadcastKeepScreenOn()
         cloudFrameBroadcaster?.stop()
         cloudFrameBroadcaster = null
