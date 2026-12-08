@@ -66,6 +66,7 @@ class ThermalAndPowerManager(private val context: Context) {
 
     private var wakeLock: PowerManager.WakeLock? = null
     private var wifiLock: WifiManager.WifiLock? = null
+    private var multicastLock: WifiManager.MulticastLock? = null
     private var thermalExecutor: Executor? = null
     private var api29Listener: Any? = null
     private var api28BatteryReceiver: BroadcastReceiver? = null
@@ -201,6 +202,15 @@ class ThermalAndPowerManager(private val context: Context) {
                 lockToUse.acquire()
             }
         }
+        runCatching {
+            val existingMulticast = multicastLock
+            val mcastToUse = existingMulticast ?: wm.createMulticastLock("Owlwatch:BroadcasterMulticastLock").apply {
+                setReferenceCounted(false)
+            }.also { multicastLock = it }
+            if (!mcastToUse.isHeld) {
+                mcastToUse.acquire()
+            }
+        }
     }
 
     /**
@@ -219,6 +229,12 @@ class ThermalAndPowerManager(private val context: Context) {
                 runCatching { wfl.release() }
             }
             wifiLock = null
+
+            val mcl = multicastLock
+            if (mcl != null && mcl.isHeld) {
+                runCatching { mcl.release() }
+            }
+            multicastLock = null
         }
     }
 

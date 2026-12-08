@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
 import android.os.Handler
@@ -22,6 +23,14 @@ import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetryMonitor
 import tr.net.projecttienediagadv.owlwatch.power.ThermalAndPowerManager
 import tr.net.projecttienediagadv.owlwatch.power.ThermalLevel
 import tr.net.projecttienediagadv.owlwatch.power.ThermalMitigationAction
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.nio.charset.StandardCharsets
+import java.util.concurrent.Executors
+import java.util.concurrent.ScheduledExecutorService
+import java.util.concurrent.ScheduledFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
 
@@ -68,6 +77,12 @@ class BroadcasterForegroundService : Service() {
 
     @Volatile
     private var lastTelemetry: BatteryTelemetry? = null
+
+    @Volatile
+    private var keepAliveExecutor: ScheduledExecutorService? = null
+
+    @Volatile
+    private var keepAliveFuture: ScheduledFuture<*>? = null
 
     private val idleSleepRunnable = Runnable {
         if (activeViewerCount.get() == 0 && cameraSleeping.compareAndSet(false, true)) {
@@ -123,6 +138,7 @@ class BroadcasterForegroundService : Service() {
     }
 
     override fun onDestroy() {
+        stopWifiKeepAliveLoop()
         mainHandler.removeCallbacks(idleSleepRunnable)
         batteryTelemetryMonitor.stop()
         thermalAndPowerManager.release()
@@ -231,6 +247,7 @@ class BroadcasterForegroundService : Service() {
             lastTelemetry = telemetry
             controller?.onBatteryTelemetryUpdated(telemetry)
         }
+        startWifiKeepAliveLoop()
     }
 
     private fun scheduleIdleSleep() {
@@ -238,7 +255,60 @@ class BroadcasterForegroundService : Service() {
         mainHandler.postDelayed(idleSleepRunnable, idleSleepTimeoutMs)
     }
 
+    private fun startWifiKeepAliveLoop() {
+        stopWifiKeepAliveLoop()
+        val executor = Executors.newSingleThreadScheduledExecutor { r ->
+            Thread(r, "OwlwatchWifiKeepalive").apply { isDaemon = true }
+        }
+        keepAliveExecutor = executor
+        keepAliveFuture = executor.scheduleAtFixedRate(
+            { sendWifiKeepAlivePacket() },
+            WIFI_KEEPALIVE_INTERVAL_MS,
+            WIFI_KEEPALIVE_INTERVAL_MS,
+            TimeUnit.MILLISECONDS
+        )
+    }
+
+    private fun stopWifiKeepAliveLoop() {
+        keepAliveFuture?.cancel(true)
+        keepAliveFuture = null
+        keepAliveExecutor?.shutdownNow()
+        keepAliveExecutor = null
+    }
+
+    private fun sendWifiKeepAlivePacket() {
+        if (!foregroundStarted.get()) return
+        runCatching {
+            val payload = WIFI_KEEPALIVE_PAYLOAD.toByteArray(StandardCharsets.UTF_8)
+            val targets = linkedSetOf<InetAddress>()
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            val gwInt = wm?.dhcpInfo?.gateway ?: 0
+            if (gwInt != 0) {
+                val gwBytes = byteArrayOf(
+                    (gwInt and 0xff).toByte(),
+                    ((gwInt shr 8) and 0xff).toByte(),
+                    ((gwInt shr 16) and 0xff).toByte(),
+                    ((gwInt shr 24) and 0xff).toByte()
+                )
+                targets.add(InetAddress.getByAddress(gwBytes))
+            }
+            targets.add(InetAddress.getByName("255.255.255.255"))
+
+            DatagramSocket().use { socket ->
+                socket.broadcast = true
+                socket.soTimeout = 300
+                for (addr in targets) {
+                    runCatching {
+                        socket.send(DatagramPacket(payload, payload.size, addr, WIFI_KEEPALIVE_PORT))
+                    }
+                }
+            }
+        }
+    }
+
     private fun stopBroadcastAndSelf() {
+        stopWifiKeepAliveLoop()
         mainHandler.removeCallbacks(idleSleepRunnable)
         if (!cameraSleeping.getAndSet(true)) {
             controller?.onSleepCameraAndEncoder()
@@ -350,6 +420,9 @@ class BroadcasterForegroundService : Service() {
 
         const val NOTIFICATION_CHANNEL_ID = "owlwatch_broadcaster_channel"
         const val NOTIFICATION_ID = 4101
+        private const val WIFI_KEEPALIVE_INTERVAL_MS = 4_000L
+        private const val WIFI_KEEPALIVE_PORT = 41892
+        private const val WIFI_KEEPALIVE_PAYLOAD = "OWLWATCH_KEEPALIVE"
 
         fun createStartIntent(
             context: Context,

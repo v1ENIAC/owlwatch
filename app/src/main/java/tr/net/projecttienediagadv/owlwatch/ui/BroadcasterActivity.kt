@@ -222,7 +222,9 @@ class BroadcasterActivity : AppCompatActivity() {
     }
 
     override fun onStop() {
-        batteryTelemetryMonitor.stop()
+        if (!isBroadcasting) {
+            batteryTelemetryMonitor.stop()
+        }
         if (isServiceBound) {
             runCatching { unbindService(serviceConnection) }
             isServiceBound = false
