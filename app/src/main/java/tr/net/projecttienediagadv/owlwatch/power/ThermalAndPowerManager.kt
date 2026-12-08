@@ -238,6 +238,27 @@ class ThermalAndPowerManager(private val context: Context) {
         }
     }
 
+    @SuppressLint("WakelockTimeout")
+    fun refreshLocksIfNeeded() {
+        synchronized(lock) {
+            val pm = powerManager
+            if (pm != null) {
+                runCatching {
+                    val wl = wakeLock ?: pm.newWakeLock(
+                        PowerManager.PARTIAL_WAKE_LOCK,
+                        WAKE_LOCK_TAG
+                    ).apply {
+                        setReferenceCounted(false)
+                    }.also { wakeLock = it }
+                    if (!wl.isHeld) {
+                        wl.acquire(DEFAULT_WAKE_LOCK_TIMEOUT_MS)
+                    }
+                }
+            }
+            acquireWifiLockLocked()
+        }
+    }
+
     fun isWakeLockHeld(): Boolean = synchronized(lock) { wakeLock?.isHeld == true }
 
     /**

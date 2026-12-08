@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
+import android.net.ConnectivityManager
 import android.net.wifi.WifiManager
 import android.os.Binder
 import android.os.Build
@@ -25,6 +26,7 @@ import tr.net.projecttienediagadv.owlwatch.power.ThermalLevel
 import tr.net.projecttienediagadv.owlwatch.power.ThermalMitigationAction
 import java.net.DatagramPacket
 import java.net.DatagramSocket
+import java.net.Inet4Address
 import java.net.InetAddress
 import java.nio.charset.StandardCharsets
 import java.util.concurrent.Executors
@@ -33,6 +35,7 @@ import java.util.concurrent.ScheduledFuture
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicInteger
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * Ekran tamamen kapalıyken (IPS LCD ve AMOLED cihazlarda) kesintisiz kamera yayını
@@ -83,6 +86,8 @@ class BroadcasterForegroundService : Service() {
 
     @Volatile
     private var keepAliveFuture: ScheduledFuture<*>? = null
+
+    private val keepAliveTick = AtomicLong(0L)
 
     private val idleSleepRunnable = Runnable {
         if (activeViewerCount.get() == 0 && cameraSleeping.compareAndSet(false, true)) {
@@ -257,6 +262,7 @@ class BroadcasterForegroundService : Service() {
 
     private fun startWifiKeepAliveLoop() {
         stopWifiKeepAliveLoop()
+        keepAliveTick.set(0L)
         val executor = Executors.newSingleThreadScheduledExecutor { r ->
             Thread(r, "OwlwatchWifiKeepalive").apply { isDaemon = true }
         }
@@ -276,34 +282,51 @@ class BroadcasterForegroundService : Service() {
         keepAliveExecutor = null
     }
 
-    private fun sendWifiKeepAlivePacket() {
-        if (!foregroundStarted.get()) return
+    private fun resolveActiveGatewayIpv4(): InetAddress? {
         runCatching {
-            val payload = WIFI_KEEPALIVE_PAYLOAD.toByteArray(StandardCharsets.UTF_8)
-            val targets = linkedSetOf<InetAddress>()
+            val cm = applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            val activeNet = cm?.activeNetwork
+            val linkProps = if (activeNet != null) cm.getLinkProperties(activeNet) else null
+            val routeGateway = linkProps?.routes
+                ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
+                ?.gateway
+            if (routeGateway is Inet4Address) return routeGateway
+        }
+        return runCatching {
             val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
             @Suppress("DEPRECATION")
             val gwInt = wm?.dhcpInfo?.gateway ?: 0
-            if (gwInt != 0) {
-                val gwBytes = byteArrayOf(
+            if (gwInt == 0) null else InetAddress.getByAddress(
+                byteArrayOf(
                     (gwInt and 0xff).toByte(),
                     ((gwInt shr 8) and 0xff).toByte(),
                     ((gwInt shr 16) and 0xff).toByte(),
                     ((gwInt shr 24) and 0xff).toByte()
                 )
-                targets.add(InetAddress.getByAddress(gwBytes))
-            }
-            targets.add(InetAddress.getByName("255.255.255.255"))
+            )
+        }.getOrNull()
+    }
 
+    private fun sendWifiKeepAlivePacket() {
+        if (!foregroundStarted.get()) return
+        val tick = keepAliveTick.incrementAndGet()
+        val gatewayAddr = resolveActiveGatewayIpv4()
+        runCatching {
+            val payload = WIFI_KEEPALIVE_PAYLOAD.toByteArray(StandardCharsets.UTF_8)
+            val targetAddr = gatewayAddr ?: InetAddress.getByName("255.255.255.255")
             DatagramSocket().use { socket ->
-                socket.broadcast = true
-                socket.soTimeout = 300
-                for (addr in targets) {
-                    runCatching {
-                        socket.send(DatagramPacket(payload, payload.size, addr, WIFI_KEEPALIVE_PORT))
-                    }
+                if (gatewayAddr == null) {
+                    socket.broadcast = true
                 }
+                socket.soTimeout = 300
+                socket.send(DatagramPacket(payload, payload.size, targetAddr, WIFI_KEEPALIVE_PORT))
             }
+        }
+        if (gatewayAddr != null && tick % 4L == 0L) {
+            runCatching { gatewayAddr.isReachable(200) }
+        }
+        if (tick % 20L == 0L) {
+            runCatching { thermalAndPowerManager.refreshLocksIfNeeded() }
         }
     }
 
@@ -420,7 +443,7 @@ class BroadcasterForegroundService : Service() {
 
         const val NOTIFICATION_CHANNEL_ID = "owlwatch_broadcaster_channel"
         const val NOTIFICATION_ID = 4101
-        private const val WIFI_KEEPALIVE_INTERVAL_MS = 4_000L
+        private const val WIFI_KEEPALIVE_INTERVAL_MS = 1_500L
         private const val WIFI_KEEPALIVE_PORT = 41892
         private const val WIFI_KEEPALIVE_PAYLOAD = "OWLWATCH_KEEPALIVE"
 

@@ -119,6 +119,7 @@ class LocalHttpStreamServer(
         val initialSocket = try {
             ServerSocket().apply {
                 reuseAddress = true
+                receiveBufferSize = 65536
                 bind(InetSocketAddress(port))
             }
         } catch (err: Exception) {
@@ -144,6 +145,7 @@ class LocalHttpStreamServer(
                         if (!running.get()) break
                         val rebound = ServerSocket().apply {
                             reuseAddress = true
+                            receiveBufferSize = 65536
                             bind(InetSocketAddress(activePort))
                         }
                         serverSocket = rebound
@@ -163,6 +165,7 @@ class LocalHttpStreamServer(
                         val rebound = runCatching {
                             ServerSocket().apply {
                                 reuseAddress = true
+                                receiveBufferSize = 65536
                                 bind(InetSocketAddress(activePort))
                             }
                         }.getOrNull()
@@ -269,6 +272,7 @@ class LocalHttpStreamServer(
                 socket.soTimeout = CLIENT_SO_TIMEOUT_MS
                 socket.tcpNoDelay = true
                 socket.keepAlive = true
+                runCatching { socket.trafficClass = 0x10 }
 
                 val input = BufferedInputStream(socket.getInputStream())
                 val output = socket.getOutputStream()
