@@ -1,45 +1,41 @@
 package tr.net.projecttienediagadv.owlwatch.net
 
 import android.content.Context
-import android.net.ConnectivityManager
-import android.net.Network
-import android.net.NetworkCapabilities
-import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.InputStream
-import java.io.OutputStream
-import java.net.Inet4Address
-import java.net.InetSocketAddress
-import java.net.Socket
+import java.net.ConnectException
+import java.net.DatagramPacket
+import java.net.DatagramSocket
+import java.net.HttpURLConnection
+import java.net.InetAddress
+import java.net.SocketTimeoutException
+import java.net.URL
 import java.nio.charset.StandardCharsets
-import java.util.Locale
 import java.util.UUID
-import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
 
 /**
- * Kapalı Devre (LAN) ve doğrudan Uzak IP:Port HTTP/1.1 yayınlarını izlemek için
- * saf JVM `java.net.Socket` istemcisi.
+ * Android'in yerel [HttpURLConnection] (OkHttp bağlantı havuzu) motoruyla çalışan HTTP/1.1
+ * akış izleyicisi. Windows `LanStreamClient.cs` ile birebir aynı uç noktaları ve başlıkları
+ * (`GET /frame?afterSeq=X&wait=1`, `POST /command`, `X-Owl-Pin`, `X-Owl-Viewer-Id`) kullanır.
  *
- * - `HttpURLConnection` yerine ham `Socket` kullanır; `AndroidManifest.xml` içindeki
- *   `android:usesCleartextTraffic="false"` politikası korunur.
- * - Özel LAN IPv4 adreslerinde aynı `/24` alt ağındaki (VPN hariç) Wi-Fi ağına bağlanır.
- * - Tek kalıcı TCP soketi (`Connection: keep-alive`) kullanır; sunucu kaynaklı boşta kapanmaları
- *   Windows `SocketsHttpHandler` gibi tek seferlik şeffaf yenilemeyle (hata saymadan) atlatır.
+ * `ConnectException` / `SocketTimeoutException` (`EHOSTUNREACH`) durumlarında yayıncının Wi-Fi
+ * radyosunu uyandırmak ve yönlendirici ARP tablosunu tazelemek için tek paketlik UDP uyandırma
+ * pinging (`OWLWATCH_DISCOVER_V1`) gönderir.
  */
 class HttpStreamViewerClient(
     host: String,
     port: Int,
     private val pin: String,
     private val listener: Listener,
-    private val context: Context? = null
+    @Suppress("UNUSED_PARAMETER") context: Context? = null
 ) {
 
     interface Listener {
-        fun onConnected() {}
+        fun onConnected()
         fun onFrame(
             jpegBytes: ByteArray,
             seq: Long,
@@ -49,442 +45,320 @@ class HttpStreamViewerClient(
             flashOn: Boolean,
             fps: Double
         )
-
         fun onUnauthorized()
         fun onMaxViewersReached()
         fun onError(message: String)
     }
 
-    @Volatile
-    private var currentHost: String = host
-
-    @Volatile
-    private var currentPort: Int = port
-
+    private val viewerId: String = UUID.randomUUID().toString()
     private val running = AtomicBoolean(false)
     private val connectedNotified = AtomicBoolean(false)
     private val lastSeq = AtomicLong(0L)
-    private val viewerId: String = UUID.randomUUID().toString()
+    private val commandExecutor = Executors.newSingleThreadExecutor()
 
     @Volatile
-    private var activePollSocket: Socket? = null
+    private var currentHost: String = host.trim().removePrefix("/")
+
+    @Volatile
+    private var currentPort: Int = port
 
     @Volatile
     private var pollThread: Thread? = null
 
     @Volatile
-    private var commandExecutor: ExecutorService? = null
-
-    fun isRunning(): Boolean = running.get()
-
-    /**
-     * Yayıncı cihazın yerel IP/Port'u değiştiğinde (ör. Wi-Fi re-DHCP) hedefi anlık günceller,
-     * sıra numarasını sıfırlar ve bekleyen soketi kapatarak yeni hedefe derhal bağlanır.
-     */
-    fun updateEndpoint(newHost: String, newPort: Int) {
-        val cleanedHost = newHost.trim().removePrefix("/")
-        if (cleanedHost.isEmpty() || newPort !in 1..65535) return
-        currentHost = cleanedHost
-        currentPort = newPort
-        lastSeq.set(0L)
-        val stalled = activePollSocket
-        if (stalled != null) {
-            runCatching { stalled.close() }
-        }
-    }
+    private var activeConnection: HttpURLConnection? = null
 
     fun start() {
         if (!running.compareAndSet(false, true)) return
         connectedNotified.set(false)
         lastSeq.set(0L)
-        commandExecutor = Executors.newSingleThreadExecutor()
-
-        val thread = Thread({
-            runPollLoop()
-        }, "OwlwatchHttpViewerPoll").apply {
+        pollThread = Thread({ runPollLoop() }, "OwlwatchHttpViewerPoll").apply {
             isDaemon = true
             start()
         }
-        pollThread = thread
     }
 
-    fun sendCommand(jsonBody: String) {
-        if (!running.get()) return
-        val executor = commandExecutor ?: return
-        if (executor.isShutdown) return
-        executor.execute {
-            sendCommandBlocking(jsonBody)
-        }
+    fun isRunning(): Boolean = running.get()
+
+    /**
+     * Yayıncının IP/Port bilgisi LAN keşfiyle güncellendiğinde etkin hedefi canlı olarak değiştirir
+     * ve bekleyen HTTP isteğini keserek hemen yeni adrese bağlanmayı sağlar.
+     */
+    fun updateEndpoint(newHost: String, newPort: Int) {
+        val cleaned = newHost.trim().removePrefix("/")
+        if (cleaned.isEmpty() || newPort !in 1..65535) return
+        if (cleaned == currentHost && newPort == currentPort) return
+        currentHost = cleaned
+        currentPort = newPort
+        lastSeq.set(0L)
+        disconnectActiveConnectionAsync()
     }
 
     fun stop() {
-        if (!running.getAndSet(false)) return
-
-        val pollSock = activePollSocket
-        activePollSocket = null
-        if (pollSock != null) {
-            runCatching { pollSock.close() }
-        }
-
+        val wasRunning = running.getAndSet(false)
+        disconnectActiveConnectionAsync()
         pollThread?.interrupt()
         pollThread = null
-
-        val exec = commandExecutor
-        commandExecutor = null
-        exec?.shutdownNow()
-
-        // Yayıncı tarafındaki izleyici slotunu anında boşaltmak için en iyi çaba disconnect komutu.
-        Thread({
-            sendCommandBlocking("""{"type":"disconnect"}""")
-        }, "OwlwatchHttpViewerBye").apply {
-            isDaemon = true
-            start()
-        }
-    }
-
-    private fun createSocketForHost(targetHost: String): Socket {
-        val ctx = context
-        if (ctx != null && ClosedNetworkTransport.isPrivateLanIpv4(targetHost)) {
+        if (wasRunning) {
             runCatching {
-                val cm = ctx.applicationContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-                if (cm != null) {
-                    val targetPrefix24 = extractIpv4Slash24Prefix(targetHost)
-                    val wifiNetworks = mutableListOf<Network>()
-
-                    @Suppress("DEPRECATION")
-                    for (network in cm.allNetworks.orEmpty()) {
-                        val caps = cm.getNetworkCapabilities(network) ?: continue
-                        if (caps.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
-                            !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN) &&
-                            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_RESTRICTED)
-                        ) {
-                            wifiNetworks.add(network)
-                        }
-                    }
-
-                    // 1. Aynı /24 alt ağındaki Wi-Fi ağı
-                    if (targetPrefix24 != null) {
-                        for (net in wifiNetworks) {
-                            val linkProps = cm.getLinkProperties(net) ?: continue
-                            val sameSubnet = linkProps.linkAddresses.any { la ->
-                                val addr = la.address
-                                addr is Inet4Address &&
-                                    extractIpv4Slash24Prefix(addr.hostAddress.orEmpty()) == targetPrefix24
-                            }
-                            if (sameSubnet) {
-                                return net.socketFactory.createSocket()
-                            }
-                        }
-                    }
-
-                    // 2. activeNetwork Wi-Fi ise onu kullan
-                    val active = cm.activeNetwork
-                    if (active != null && wifiNetworks.contains(active)) {
-                        return active.socketFactory.createSocket()
-                    }
-
-                    // 3. Herhangi bir kısıtlamasız, VPN olmayan Wi-Fi ağı
-                    wifiNetworks.firstOrNull()?.let { net ->
-                        return net.socketFactory.createSocket()
-                    }
+                commandExecutor.execute {
+                    sendCommandBlocking("""{"type":"disconnect"}""")
                 }
             }
         }
-        return Socket()
+        commandExecutor.shutdown()
     }
 
-    private fun formatHostHeader(targetHost: String, targetPort: Int): String =
-        if (targetHost.contains(':')) "[$targetHost]:$targetPort" else "$targetHost:$targetPort"
+    fun sendCommand(jsonBody: String) {
+        if (!running.get() || commandExecutor.isShutdown) return
+        runCatching {
+            commandExecutor.execute {
+                sendCommandBlocking(jsonBody)
+            }
+        }
+    }
+
+    private fun disconnectActiveConnectionAsync() {
+        val conn = activeConnection
+        activeConnection = null
+        if (conn == null) return
+        val dispatched = if (!commandExecutor.isShutdown) {
+            runCatching {
+                commandExecutor.execute { runCatching { conn.disconnect() } }
+                true
+            }.getOrDefault(false)
+        } else {
+            false
+        }
+        if (!dispatched) {
+            Thread({ runCatching { conn.disconnect() } }, "OwlwatchHttpDisconnect").apply {
+                isDaemon = true
+                start()
+            }
+        }
+    }
+
+    private fun formatUrlHost(host: String): String =
+        if (host.contains(':') && !host.startsWith("[")) "[$host]" else host
 
     private fun runPollLoop() {
-        runCatching {
-            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_MORE_FAVORABLE)
-        }
         var consecutiveErrors = 0
-        val lineBuffer = ByteArrayOutputStream(128)
-        var persistentSocket: Socket? = null
-        var persistentInput: BufferedInputStream? = null
-        var persistentOutput: OutputStream? = null
-        var connectedHost = ""
-        var connectedPort = -1
-        var recycledOnce = false
+        while (running.get()) {
+            val targetHost = currentHost
+            val targetPort = currentPort
+            val hostPart = formatUrlHost(targetHost)
+            val afterSeq = lastSeq.get()
+            var conn: HttpURLConnection? = null
+            try {
+                val url = URL("http://$hostPart:$targetPort/frame?afterSeq=$afterSeq&wait=1")
+                val opened = (url.openConnection() as HttpURLConnection).apply {
+                    requestMethod = "GET"
+                    connectTimeout = CONNECT_TIMEOUT_MS
+                    readTimeout = READ_TIMEOUT_MS
+                    useCaches = false
+                    doInput = true
+                    setRequestProperty("X-Owl-Pin", pin)
+                    setRequestProperty("X-Owl-Viewer-Id", viewerId)
+                    setRequestProperty("Connection", "keep-alive")
+                }
+                conn = opened
+                activeConnection = opened
 
-        fun closePersistentSocket() {
-            val s = persistentSocket
-            persistentSocket = null
-            persistentInput = null
-            persistentOutput = null
-            activePollSocket = null
-            connectedHost = ""
-            connectedPort = -1
-            if (s != null) {
-                runCatching { s.close() }
-            }
-        }
-
-        try {
-            while (running.get()) {
-                val targetHost = currentHost
-                val targetPort = currentPort
-                val hostHeader = formatHostHeader(targetHost, targetPort)
-                var reusedSocket = false
-
-                try {
-                    val currentSock = persistentSocket
-                    val endpointChanged = connectedHost != targetHost || connectedPort != targetPort
-                    if (currentSock == null || currentSock.isClosed || !currentSock.isConnected || endpointChanged) {
-                        closePersistentSocket()
-                        val fresh = createSocketForHost(targetHost)
-                        activePollSocket = fresh
-                        fresh.tcpNoDelay = true
-                        fresh.keepAlive = true
-                        fresh.soTimeout = POLL_SO_TIMEOUT_MS
-                        fresh.connect(InetSocketAddress(targetHost, targetPort), CONNECT_TIMEOUT_MS)
-                        persistentSocket = fresh
-                        persistentInput = BufferedInputStream(fresh.getInputStream(), SOCKET_READ_BUFFER_BYTES)
-                        persistentOutput = fresh.getOutputStream()
-                        connectedHost = targetHost
-                        connectedPort = targetPort
-                        reusedSocket = false
-                    } else {
-                        reusedSocket = true
-                    }
-
-                    val input = persistentInput ?: throw EOFException("Giriş akışı hazır değil")
-                    val output = persistentOutput ?: throw EOFException("Çıkış akışı hazır değil")
-                    val afterSeq = lastSeq.get()
-
-                    val req = StringBuilder(256)
-                        .append("GET /frame?afterSeq=").append(afterSeq).append("&wait=1 HTTP/1.1\r\n")
-                        .append("Host: ").append(hostHeader).append("\r\n")
-                        .append("X-Owl-Pin: ").append(pin).append("\r\n")
-                        .append("X-Owl-Viewer-Id: ").append(viewerId).append("\r\n")
-                        .append("Connection: keep-alive\r\n")
-                        .append("\r\n")
-                        .toString()
-
-                    output.write(req.toByteArray(StandardCharsets.US_ASCII))
-                    output.flush()
-
-                    val statusLine = try {
-                        readAsciiLine(input, lineBuffer)
-                    } catch (eof: EOFException) {
-                        if (reusedSocket && !recycledOnce) {
-                            recycledOnce = true
-                            closePersistentSocket()
-                            continue
+                val statusCode = opened.responseCode
+                when (statusCode) {
+                    200 -> {
+                        val jpegBytes = opened.inputStream.use { input ->
+                            readBoundedBytes(input, MAX_FRAME_BYTES)
                         }
-                        throw eof
-                    }
-                    if (statusLine == null) {
-                        if (reusedSocket && !recycledOnce) {
-                            recycledOnce = true
-                            closePersistentSocket()
-                            continue
+                        if (activeConnection === opened) {
+                            activeConnection = null
                         }
-                        throw EOFException("Sunucu bağlantıyı kapattı")
-                    }
-                    recycledOnce = false
+                        val seq = opened.getHeaderField("X-Owl-Seq")?.toLongOrNull() ?: (afterSeq + 1L)
+                        val battery = opened.getHeaderField("X-Owl-Battery")?.toIntOrNull() ?: -1
+                        val isCharging = opened.getHeaderField("X-Owl-Charging") == "1"
+                        val tempC = opened.getHeaderField("X-Owl-Temp")
+                            ?.takeIf { it.isNotBlank() }
+                            ?.toFloatOrNull()
+                        val flashOn = opened.getHeaderField("X-Owl-Flash") == "1"
+                        val fps = opened.getHeaderField("X-Owl-Fps")?.toDoubleOrNull() ?: 0.0
 
-                    val statusCode = parseStatusCode(statusLine)
-
-                    val headers = HashMap<String, String>()
-                    var headerCount = 0
-                    while (headerCount < MAX_HEADERS) {
-                        val line = readAsciiLine(input, lineBuffer)
-                            ?: throw EOFException("Başlık okunurken bağlantı kapandı")
-                        if (line.isEmpty()) break
-                        val colon = line.indexOf(':')
-                        if (colon > 0) {
-                            val key = line.substring(0, colon).trim().lowercase(Locale.US)
-                            val value = line.substring(colon + 1).trim()
-                            headers[key] = value
-                        }
-                        headerCount++
-                    }
-
-                    val serverWantsClose = headers["connection"].equals("close", ignoreCase = true)
-
-                    when (statusCode) {
-                        200 -> {
-                            val contentLength = headers["content-length"]?.toIntOrNull() ?: -1
-                            if (contentLength <= 0 || contentLength > MAX_FRAME_BYTES) {
-                                throw EOFException("Geçersiz kare boyutu: $contentLength")
+                        lastSeq.set(seq)
+                        consecutiveErrors = 0
+                        if (running.get()) {
+                            if (connectedNotified.compareAndSet(false, true)) {
+                                listener.onConnected()
                             }
-                            val jpegBytes = ByteArray(contentLength)
-                            readFully(input, jpegBytes, contentLength)
-
-                            val seq = headers["x-owl-seq"]?.toLongOrNull() ?: (afterSeq + 1L)
-                            val battery = headers["x-owl-battery"]?.toIntOrNull() ?: -1
-                            val isCharging = headers["x-owl-charging"] == "1"
-                            val tempC = headers["x-owl-temp"]?.takeIf { it.isNotBlank() }?.toFloatOrNull()
-                            val flashOn = headers["x-owl-flash"] == "1"
-                            val fps = headers["x-owl-fps"]?.toDoubleOrNull() ?: 0.0
-
-                            lastSeq.set(seq)
-                            consecutiveErrors = 0
-                            if (running.get()) {
-                                if (connectedNotified.compareAndSet(false, true)) {
-                                    listener.onConnected()
-                                }
-                                listener.onFrame(jpegBytes, seq, battery, isCharging, tempC, flashOn, fps)
-                            }
-                            if (serverWantsClose) {
-                                closePersistentSocket()
-                            }
-                        }
-
-                        204 -> {
-                            consecutiveErrors = 0
-                            if (serverWantsClose) {
-                                closePersistentSocket()
-                            }
-                        }
-
-                        401 -> {
-                            running.set(false)
-                            listener.onUnauthorized()
-                            return
-                        }
-
-                        429 -> {
-                            running.set(false)
-                            listener.onMaxViewersReached()
-                            return
-                        }
-
-                        else -> {
-                            throw EOFException("Beklenmeyen HTTP durum kodu: $statusCode")
+                            listener.onFrame(jpegBytes, seq, battery, isCharging, tempC, flashOn, fps)
                         }
                     }
-                } catch (err: Throwable) {
-                    closePersistentSocket()
-                    recycledOnce = false
-                    if (err is Error && err !is AssertionError) throw err
-                    if (!running.get()) return
-                    // Hedef anlık değiştiyse yeni hedefe hemen bağlan, hata sayma.
-                    if (currentHost != targetHost || currentPort != targetPort) {
-                        lastSeq.set(0L)
-                        continue
+
+                    204 -> {
+                        runCatching {
+                            opened.inputStream.use { drainStream(it) }
+                        }
+                        if (activeConnection === opened) {
+                            activeConnection = null
+                        }
+                        consecutiveErrors = 0
                     }
-                    lastSeq.set(0L)
-                    consecutiveErrors++
-                    val wasConnected = connectedNotified.get()
-                    val detail = "${err.javaClass.simpleName}: ${err.message ?: "bağlantı zaman aşımı"} ($targetHost:$targetPort)"
-                    val shouldReportError = if (wasConnected) {
-                        consecutiveErrors >= 3 && (consecutiveErrors == 3 || consecutiveErrors % 3 == 0)
-                    } else {
-                        consecutiveErrors == 1 || consecutiveErrors % 3 == 0
-                    }
-                    if (shouldReportError) {
-                        listener.onError(detail)
-                    }
-                    val backoffMs = if (wasConnected && consecutiveErrors < 3) {
-                        150L
-                    } else {
-                        500L * consecutiveErrors.coerceAtMost(4)
-                    }
-                    try {
-                        Thread.sleep(backoffMs)
-                    } catch (_: InterruptedException) {
+
+                    401 -> {
+                        runCatching { opened.errorStream?.use { drainStream(it) } }
+                        if (activeConnection === opened) {
+                            activeConnection = null
+                        }
+                        running.set(false)
+                        listener.onUnauthorized()
                         return
                     }
+
+                    429 -> {
+                        runCatching { opened.errorStream?.use { drainStream(it) } }
+                        if (activeConnection === opened) {
+                            activeConnection = null
+                        }
+                        running.set(false)
+                        listener.onMaxViewersReached()
+                        return
+                    }
+
+                    else -> {
+                        runCatching { opened.errorStream?.use { drainStream(it) } }
+                        throw EOFException("Beklenmeyen HTTP durum kodu: $statusCode")
+                    }
+                }
+            } catch (err: Throwable) {
+                if (conn != null) {
+                    if (activeConnection === conn) {
+                        activeConnection = null
+                    }
+                    runCatching { conn.disconnect() }
+                }
+                if (err is Error && err !is AssertionError) throw err
+                if (!running.get()) return
+                // Hedef anlık değiştiyse yeni hedefe hemen bağlan, hata sayma.
+                if (currentHost != targetHost || currentPort != targetPort) {
+                    lastSeq.set(0L)
+                    continue
+                }
+                lastSeq.set(0L)
+                consecutiveErrors++
+
+                if (err is ConnectException || err is SocketTimeoutException) {
+                    sendUdpWakePing(targetHost)
+                }
+
+                val wasConnected = connectedNotified.get()
+                val detail = "${err.javaClass.simpleName}: ${err.message ?: "bağlantı zaman aşımı"} ($targetHost:$targetPort)"
+                val shouldReportError = if (wasConnected) {
+                    consecutiveErrors >= 3 && (consecutiveErrors == 3 || consecutiveErrors % 3 == 0)
+                } else {
+                    consecutiveErrors == 1 || consecutiveErrors % 3 == 0
+                }
+                if (shouldReportError) {
+                    listener.onError(detail)
+                }
+                val backoffMs = if (wasConnected && consecutiveErrors < 3) {
+                    200L
+                } else {
+                    500L * consecutiveErrors.coerceAtMost(4)
+                }
+                try {
+                    Thread.sleep(backoffMs)
+                } catch (_: InterruptedException) {
+                    return
                 }
             }
-        } finally {
-            closePersistentSocket()
+        }
+    }
+
+    private fun sendUdpWakePing(targetHost: String) {
+        runCatching {
+            val payload = UDP_WAKE_PAYLOAD.toByteArray(StandardCharsets.UTF_8)
+            val addr = InetAddress.getByName(targetHost)
+            DatagramSocket().use { socket ->
+                socket.soTimeout = 300
+                val packet = DatagramPacket(
+                    payload,
+                    payload.size,
+                    addr,
+                    ClosedNetworkTransport.DEFAULT_UDP_DISCOVERY_PORT
+                )
+                socket.send(packet)
+            }
         }
     }
 
     private fun sendCommandBlocking(jsonBody: String) {
         val targetHost = currentHost
         val targetPort = currentPort
+        val hostPart = formatUrlHost(targetHost)
         runCatching {
             val payload = jsonBody.toByteArray(StandardCharsets.UTF_8)
-            val hostHeader = formatHostHeader(targetHost, targetPort)
-            createSocketForHost(targetHost).use { s ->
-                s.tcpNoDelay = true
-                s.soTimeout = COMMAND_TIMEOUT_MS
-                s.connect(InetSocketAddress(targetHost, targetPort), COMMAND_TIMEOUT_MS)
-
-                val req = StringBuilder(256)
-                    .append("POST /command HTTP/1.1\r\n")
-                    .append("Host: ").append(hostHeader).append("\r\n")
-                    .append("X-Owl-Pin: ").append(pin).append("\r\n")
-                    .append("X-Owl-Viewer-Id: ").append(viewerId).append("\r\n")
-                    .append("Content-Type: application/json\r\n")
-                    .append("Content-Length: ").append(payload.size).append("\r\n")
-                    .append("Connection: close\r\n")
-                    .append("\r\n")
-                    .toString()
-
-                val out = s.getOutputStream()
-                out.write(req.toByteArray(StandardCharsets.US_ASCII))
-                out.write(payload)
-                out.flush()
-
-                val input = BufferedInputStream(s.getInputStream(), 1024)
-                readAsciiLine(input, ByteArrayOutputStream(128))
+            val url = URL("http://$hostPart:$targetPort/command")
+            val conn = (url.openConnection() as HttpURLConnection).apply {
+                requestMethod = "POST"
+                connectTimeout = COMMAND_TIMEOUT_MS
+                readTimeout = COMMAND_TIMEOUT_MS
+                useCaches = false
+                doOutput = true
+                doInput = true
+                setFixedLengthStreamingMode(payload.size)
+                setRequestProperty("X-Owl-Pin", pin)
+                setRequestProperty("X-Owl-Viewer-Id", viewerId)
+                setRequestProperty("Content-Type", "application/json")
+                setRequestProperty("Connection", "keep-alive")
+            }
+            try {
+                conn.outputStream.use { out ->
+                    out.write(payload)
+                    out.flush()
+                }
+                val code = conn.responseCode
+                val stream = if (code in 200..299) conn.inputStream else conn.errorStream
+                stream?.use { drainStream(it) }
+            } catch (_: Throwable) {
+                runCatching { conn.disconnect() }
             }
         }
     }
 
-    private fun readFully(input: InputStream, buffer: ByteArray, length: Int) {
-        var offset = 0
-        while (offset < length) {
-            val read = input.read(buffer, offset, length - offset)
-            if (read == -1) throw EOFException("Akış beklenmedik biçimde sonlandı")
-            offset += read
+    private fun readBoundedBytes(input: InputStream, maxBytes: Int): ByteArray {
+        val baos = ByteArrayOutputStream(DEFAULT_FRAME_BUFFER_BYTES)
+        val buffer = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                throw EOFException("Kare boyutu sınırı aşıldı: $total")
+            }
+            baos.write(buffer, 0, read)
         }
+        return baos.toByteArray()
     }
 
-    private fun readAsciiLine(input: InputStream, baos: ByteArrayOutputStream): String? {
-        baos.reset()
-        var prev = -1
-        var count = 0
-        while (count < MAX_LINE_BYTES) {
-            val b = input.read()
-            if (b == -1) {
-                return if (baos.size() == 0) null else baos.toString(StandardCharsets.US_ASCII.name())
-            }
-            if (b == '\n'.code) {
-                val raw = baos.toByteArray()
-                val len = if (prev == '\r'.code && raw.isNotEmpty()) raw.size - 1 else raw.size
-                return String(raw, 0, len, StandardCharsets.US_ASCII)
-            }
-            baos.write(b)
-            prev = b
-            count++
+    private fun drainStream(input: InputStream) {
+        val buffer = ByteArray(1024)
+        while (input.read(buffer) != -1) {
+            // Keep-alive havuzunun soketi yeniden kullanabilmesi için gövdeyi tüket.
         }
-        return baos.toString(StandardCharsets.US_ASCII.name())
-    }
-
-    private fun parseStatusCode(statusLine: String): Int {
-        val parts = statusLine.trim().split(" ")
-        return parts.getOrNull(1)?.toIntOrNull() ?: -1
     }
 
     companion object {
-        private const val CONNECT_TIMEOUT_MS = 3_000
-        private const val POLL_SO_TIMEOUT_MS = 8_000
+        private const val CONNECT_TIMEOUT_MS = 4_000
+        private const val READ_TIMEOUT_MS = 8_000
         private const val COMMAND_TIMEOUT_MS = 2_500
-        private const val MAX_HEADERS = 48
-        private const val MAX_LINE_BYTES = 2048
         private const val MAX_FRAME_BYTES = 4_000_000
-        private const val SOCKET_READ_BUFFER_BYTES = 32 * 1024
+        private const val DEFAULT_FRAME_BUFFER_BYTES = 64 * 1024
+        private const val UDP_WAKE_PAYLOAD = "OWLWATCH_DISCOVER_V1"
 
         private val PREFIX_OWLWATCH_REGEX = Regex("""(?i)^\s*owlwatch\s*:\s*""")
         private val PREFIX_SCHEME_REGEX = Regex("""(?i)^https?://""")
         private val IPV4_PORT_REGEX = Regex("""(\d{1,3}(?:\.\d{1,3}){3})(?::(\d{1,5}))?""")
         private val IPV6_BRACKET_REGEX = Regex("""\[([0-9a-fA-F:]+)](?::(\d{1,5}))?""")
         private val HOSTNAME_PORT_REGEX = Regex("""([a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(?:\.[a-zA-Z0-9](?:[a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*)(?::(\d{1,5}))?""")
-
-        private fun extractIpv4Slash24Prefix(ip: String): String? {
-            val parts = ip.trim().removePrefix("/").split(".")
-            if (parts.size != 4) return null
-            if (parts.any { it.toIntOrNull() !in 0..255 }) return null
-            return "${parts[0]}.${parts[1]}.${parts[2]}"
-        }
 
         /**
          * Paylaşım metinleri, URL önekleri (`Owlwatch:`, `http://`, `https://`, `/`) ve
