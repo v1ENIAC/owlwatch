@@ -81,6 +81,7 @@ class SettingsActivity : AppCompatActivity() {
 
         setupHeader()
         setupRoleSelector()
+        setupQualityAndFpsSection()
         setupBatterySection()
         setupEnhancementSection()
         setupBluetoothProfileSection()
@@ -145,6 +146,54 @@ class SettingsActivity : AppCompatActivity() {
         binding.tvEnhancementInactiveNote.visibility = if (viewerActive) View.GONE else View.VISIBLE
     }
 
+    private fun setupQualityAndFpsSection() {
+        fun applySliderEnabledState(unlocked: Boolean) {
+            val enabled = !unlocked
+            val alpha = if (unlocked) 0.45f else 1.0f
+            binding.sliderSdMaxFps.isEnabled = enabled
+            binding.sliderHdMaxFps.isEnabled = enabled
+            binding.sliderFhdMaxFps.isEnabled = enabled
+            binding.sliderSdMaxFps.alpha = alpha
+            binding.sliderHdMaxFps.alpha = alpha
+            binding.sliderFhdMaxFps.alpha = alpha
+        }
+
+        val initialUnlocked = preferences.fpsLimitUnlocked
+        binding.switchFpsLimitUnlocker.isChecked = initialUnlocked
+        applySliderEnabledState(initialUnlocked)
+        binding.switchFpsLimitUnlocker.setOnCheckedChangeListener { _, isChecked ->
+            preferences.fpsLimitUnlocked = isChecked
+            applySliderEnabledState(isChecked)
+        }
+
+        val sdFps = preferences.sdMaxFps
+        binding.sliderSdMaxFps.value = sdFps.toFloat()
+        binding.tvSdMaxFpsValue.text = getString(R.string.settings_fps_value_format, sdFps)
+        binding.sliderSdMaxFps.addOnChangeListener { _, value, _ ->
+            val clamped = OwlwatchPreferences.clampMaxFps(value.roundToInt())
+            preferences.sdMaxFps = clamped
+            binding.tvSdMaxFpsValue.text = getString(R.string.settings_fps_value_format, clamped)
+        }
+
+        val hdFps = preferences.hdMaxFps
+        binding.sliderHdMaxFps.value = hdFps.toFloat()
+        binding.tvHdMaxFpsValue.text = getString(R.string.settings_fps_value_format, hdFps)
+        binding.sliderHdMaxFps.addOnChangeListener { _, value, _ ->
+            val clamped = OwlwatchPreferences.clampMaxFps(value.roundToInt())
+            preferences.hdMaxFps = clamped
+            binding.tvHdMaxFpsValue.text = getString(R.string.settings_fps_value_format, clamped)
+        }
+
+        val fhdFps = preferences.fhdMaxFps
+        binding.sliderFhdMaxFps.value = fhdFps.toFloat()
+        binding.tvFhdMaxFpsValue.text = getString(R.string.settings_fps_value_format, fhdFps)
+        binding.sliderFhdMaxFps.addOnChangeListener { _, value, _ ->
+            val clamped = OwlwatchPreferences.clampMaxFps(value.roundToInt())
+            preferences.fhdMaxFps = clamped
+            binding.tvFhdMaxFpsValue.text = getString(R.string.settings_fps_value_format, clamped)
+        }
+    }
+
     private fun setupBatterySection() {
         val hintRes = when (detectedOem) {
             OemFamily.XIAOMI -> R.string.settings_oem_hint_xiaomi
@@ -176,10 +225,6 @@ class SettingsActivity : AppCompatActivity() {
             preferences.screenOffStreamingEnabled = isChecked
         }
 
-        binding.switchFpsLimitUnlocker.isChecked = preferences.fpsLimitUnlocked
-        binding.switchFpsLimitUnlocker.setOnCheckedChangeListener { _, isChecked ->
-            preferences.fpsLimitUnlocked = isChecked
-        }
 
         binding.switchAmoledOverlay.isChecked = preferences.amoledBlackOverlayEnabled
         binding.switchAmoledOverlay.setOnCheckedChangeListener { _, isChecked ->

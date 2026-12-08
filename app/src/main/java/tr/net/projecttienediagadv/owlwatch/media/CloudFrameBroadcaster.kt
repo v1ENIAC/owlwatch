@@ -430,24 +430,25 @@ class CloudFrameBroadcaster(
         if (preferences.fpsLimitUnlocked) {
             return UNLIMITED_CAPTURE_INTERVAL_MS
         }
-        val baseIntervalMs = if (activeSpec.preset == "sd") {
-            SD_CAPTURE_INTERVAL_MS
-        } else {
-            HD_CAPTURE_INTERVAL_MS
-        }
+        val targetFps = when (activeSpec.preset) {
+            "sd" -> preferences.sdMaxFps
+            "fhd" -> preferences.fhdMaxFps
+            else -> preferences.hdMaxFps
+        }.coerceIn(1, 30)
+        val userIntervalMs = 1000L / targetFps
         val tempC = cachedTempC
         return when {
             tempC != null && tempC >= 46f -> {
                 if (flashEnabled) setTorchEnabled(false)
-                160L
+                maxOf(userIntervalMs, 160L)
             }
 
             tempC != null && tempC >= 43f -> {
                 if (flashEnabled) setTorchEnabled(false)
-                70L
+                maxOf(userIntervalMs, 70L)
             }
 
-            else -> baseIntervalMs
+            else -> userIntervalMs
         }
     }
 
@@ -618,8 +619,6 @@ class CloudFrameBroadcaster(
     }
 
     companion object {
-        private const val HD_CAPTURE_INTERVAL_MS = 50L
-        private const val SD_CAPTURE_INTERVAL_MS = 66L
         private const val UNLIMITED_CAPTURE_INTERVAL_MS = 0L
         private const val IDLE_STANDBY_INTERVAL_MS = 250L
         private const val IDLE_POLL_MS = 12L

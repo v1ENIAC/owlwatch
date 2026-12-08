@@ -752,7 +752,7 @@ class BroadcasterActivity : AppCompatActivity() {
                 cloudFrameBroadcaster = broadcaster
                 broadcaster.start(
                     deviceBearerToken = null,
-                    initialPreset = "hd",
+                    initialPreset = "sd",
                     useFrontCamera = useFrontCamera,
                     localFrameSink = { bytes, bat, chg, temp, flash, mode ->
                         localServer.publishFrame(bytes, bat, chg, temp, flash, mode)
@@ -783,7 +783,7 @@ class BroadcasterActivity : AppCompatActivity() {
                     cloudFrameBroadcaster = broadcaster
                     broadcaster.start(
                         deviceBearerToken = cloudToken,
-                        initialPreset = "hd",
+                        initialPreset = "sd",
                         useFrontCamera = useFrontCamera,
                         localFrameSink = localServer?.let { srv ->
                             { bytes, bat, chg, temp, flash, mode ->

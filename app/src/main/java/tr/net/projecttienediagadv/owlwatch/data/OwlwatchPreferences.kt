@@ -95,6 +95,24 @@ class OwlwatchPreferences(
             prefs.edit().putBoolean(KEY_FPS_LIMIT_UNLOCKED, value).apply()
         }
 
+    var sdMaxFps: Int
+        get() = clampMaxFps(prefs.getInt(KEY_SD_MAX_FPS, DEFAULT_SD_MAX_FPS))
+        set(value) {
+            prefs.edit().putInt(KEY_SD_MAX_FPS, clampMaxFps(value)).apply()
+        }
+
+    var hdMaxFps: Int
+        get() = clampMaxFps(prefs.getInt(KEY_HD_MAX_FPS, DEFAULT_HD_MAX_FPS))
+        set(value) {
+            prefs.edit().putInt(KEY_HD_MAX_FPS, clampMaxFps(value)).apply()
+        }
+
+    var fhdMaxFps: Int
+        get() = clampMaxFps(prefs.getInt(KEY_FHD_MAX_FPS, DEFAULT_FHD_MAX_FPS))
+        set(value) {
+            prefs.edit().putInt(KEY_FHD_MAX_FPS, clampMaxFps(value)).apply()
+        }
+
     var bluetoothProfile: BluetoothQuality
         get() = parseBluetoothQuality(prefs.getString(KEY_BLUETOOTH_PROFILE, null))
         set(value) {
@@ -254,6 +272,9 @@ class OwlwatchPreferences(
         const val KEY_IDLE_SLEEP_SECONDS = "idle_sleep_seconds"
         const val KEY_THERMAL_THROTTLE = "thermal_throttle_enabled"
         const val KEY_FPS_LIMIT_UNLOCKED = "fps_limit_unlocked"
+        const val KEY_SD_MAX_FPS = "sd_max_fps"
+        const val KEY_HD_MAX_FPS = "hd_max_fps"
+        const val KEY_FHD_MAX_FPS = "fhd_max_fps"
         const val KEY_BLUETOOTH_PROFILE = "bluetooth_profile"
         const val KEY_CUSTOM_BACKGROUND_PATH = "custom_background_path"
         const val KEY_MEMBER_BEARER_TOKEN = "member_bearer_token"
@@ -307,6 +328,13 @@ class OwlwatchPreferences(
         const val MAX_IDLE_SLEEP_SECONDS: Int = 300
         const val DEFAULT_THERMAL_THROTTLE: Boolean = true
         const val DEFAULT_FPS_LIMIT_UNLOCKED: Boolean = false
+        const val DEFAULT_SD_MAX_FPS: Int = 15
+        const val DEFAULT_HD_MAX_FPS: Int = 20
+        const val DEFAULT_FHD_MAX_FPS: Int = 20
+        const val MIN_MAX_FPS: Int = 1
+        const val MAX_MAX_FPS: Int = 30
+
+        fun clampMaxFps(fps: Int): Int = fps.coerceIn(MIN_MAX_FPS, MAX_MAX_FPS)
         val DEFAULT_BLUETOOTH_PROFILE: BluetoothQuality = BluetoothQuality.SD_5FPS
 
         fun clampIdleSleepSeconds(seconds: Int): Int =

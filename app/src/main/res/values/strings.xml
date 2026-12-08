@@ -177,7 +177,12 @@
     <string name="settings_screen_off_streaming">Ekran Kapalı Yayın</string>
     <string name="settings_screen_off_streaming_desc">Ekran kapandığında veya kilitlendiğinde yayını kesmeden sürdürür.</string>
     <string name="settings_fps_limit_unlocker">FPS Kısıtlama Kaldırıcı</string>
-    <string name="settings_fps_limit_unlocker_desc">Kapalıyken HD maks 20 FPS, SD maks 15 FPS çalışarak pil ve Wi-Fi kararlılığını korur. Açıldığında tüm FPS sınırları kaldırılır.</string>
+    <string name="settings_fps_limit_unlocker_desc">Kapalıyken aşağıdaki SD, HD ve FHD tavan hızları uygulanır; açıldığında tüm FPS sınırları kaldırılır.</string>
+    <string name="settings_section_quality_fps">Yayın Kalitesi ve FPS Sınırları</string>
+    <string name="settings_sd_max_fps_label">SD (480p) Maks FPS</string>
+    <string name="settings_hd_max_fps_label">HD Maks FPS</string>
+    <string name="settings_fhd_max_fps_label">FHD Maks FPS</string>
+    <string name="settings_fps_value_format">%1$d FPS</string>
     <string name="settings_amoled_black_overlay">OLED Siyah Perde</string>
     <string name="settings_amoled_black_overlay_desc">OLED/AMOLED ekranlarda güç tüketimini azaltmak için tam siyah katman uygular.</string>
     <string name="settings_thermal_throttle">Termal Koruma</string>

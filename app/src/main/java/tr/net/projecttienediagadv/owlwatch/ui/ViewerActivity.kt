@@ -245,7 +245,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var isMicActive: Boolean = false
     private var isHeadphonesTemporarilyMutedByMic: Boolean = false
     private var isFlashEnabled: Boolean = false
-    private var activeHttpQualityPreset: String = "hd"
+    private var activeHttpQualityPreset: String = "sd"
     private var isFullscreenImmersive: Boolean = false
     private var pendingBtAction: (() -> Unit)? = null
 
@@ -656,7 +656,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         userWantsHeadphonesListening = false
         isHeadphonesTemporarilyMutedByMic = false
         isFlashEnabled = false
-        activeHttpQualityPreset = "hd"
+        activeHttpQualityPreset = "sd"
         isFullscreenImmersive = false
         activeRotationTargetKey = when (selectedMode) {
             MainActivity.BroadcastMode.CLOSED_NETWORK -> "lan:${resolvedHttpHost.orEmpty()}:$resolvedHttpPort"
@@ -743,6 +743,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                         isFlashEnabled = flashOn
                         updateBroadcasterTelemetry(telemetry)
                         renderAudioAndControlStates()
+                        if (binding.btnBtQuality.visibility == View.VISIBLE) {
+                            renderQualityBadge()
+                        }
                     }
                 }
 
