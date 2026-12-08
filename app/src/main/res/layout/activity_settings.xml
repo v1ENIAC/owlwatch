@@ -221,6 +221,23 @@
                         android:textColor="@color/owl_text_secondary"
                         android:textSize="12sp" />
 
+                    <!-- FPS Kısıtlama Kaldırıcı -->
+                    <com.google.android.material.materialswitch.MaterialSwitch
+                        android:id="@+id/switchFpsLimitUnlocker"
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:layout_marginTop="12dp"
+                        android:text="@string/settings_fps_limit_unlocker"
+                        android:textColor="@color/owl_text_primary"
+                        android:textSize="14sp" />
+
+                    <TextView
+                        android:layout_width="match_parent"
+                        android:layout_height="wrap_content"
+                        android:text="@string/settings_fps_limit_unlocker_desc"
+                        android:textColor="@color/owl_text_secondary"
+                        android:textSize="12sp" />
+
                     <!-- OLED Siyah Perde -->
                     <com.google.android.material.materialswitch.MaterialSwitch
                         android:id="@+id/switchAmoledOverlay"

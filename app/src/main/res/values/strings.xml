@@ -66,6 +66,8 @@
     <string name="viewer_bt_quality_sd">SD</string>
     <string name="viewer_bt_quality_hd">HD</string>
     <string name="viewer_bt_quality_toast">Bluetooth görüntü kalitesi: %1$s</string>
+    <string name="viewer_http_quality_toast_sd">Yayın kalitesi: SD (480p)</string>
+    <string name="viewer_http_quality_toast_hd">Yayın kalitesi: HD</string>
     <string name="viewer_bt_devices_title">Yayın Yapan Bluetooth Cihazları</string>
     <string name="viewer_bt_devices_empty">Eşleşmiş Bluetooth cihazı bulunamadı veya Bluetooth izni verilmedi.</string>
     <string name="viewer_local_scanning">Yerel ağda aktif yayın aranıyor…</string>
@@ -174,6 +176,8 @@
     <string name="settings_oem_hint_other">Arka plan kesintilerini önlemek için sistem pil optimizasyonundan muafiyet verin.</string>
     <string name="settings_screen_off_streaming">Ekran Kapalı Yayın</string>
     <string name="settings_screen_off_streaming_desc">Ekran kapandığında veya kilitlendiğinde yayını kesmeden sürdürür.</string>
+    <string name="settings_fps_limit_unlocker">FPS Kısıtlama Kaldırıcı</string>
+    <string name="settings_fps_limit_unlocker_desc">Kapalıyken HD maks 20 FPS, SD maks 15 FPS çalışarak pil ve Wi-Fi kararlılığını korur. Açıldığında tüm FPS sınırları kaldırılır.</string>
     <string name="settings_amoled_black_overlay">OLED Siyah Perde</string>
     <string name="settings_amoled_black_overlay_desc">OLED/AMOLED ekranlarda güç tüketimini azaltmak için tam siyah katman uygular.</string>
     <string name="settings_thermal_throttle">Termal Koruma</string>

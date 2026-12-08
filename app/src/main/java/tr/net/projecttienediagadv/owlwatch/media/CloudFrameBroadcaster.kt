@@ -26,6 +26,7 @@ import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import tr.net.projecttienediagadv.owlwatch.net.CloudPairAndStreamClient
 import tr.net.projecttienediagadv.owlwatch.net.CloudPairAndStreamClient.RemoteCommand
+import tr.net.projecttienediagadv.owlwatch.data.OwlwatchPreferences
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetryMonitor
 import java.io.ByteArrayOutputStream
 import java.util.concurrent.atomic.AtomicBoolean
@@ -64,6 +65,7 @@ class CloudFrameBroadcaster(
     private val clientSeqCounter = AtomicLong(0L)
     private val lastRttMs = AtomicLong(0L)
     private val lock = Any()
+    private val preferences = OwlwatchPreferences(context.applicationContext)
 
     @Volatile
     private var flashEnabled: Boolean = false
@@ -425,6 +427,14 @@ class CloudFrameBroadcaster(
         if (activeToken.isEmpty() && consumersCheck != null && !consumersCheck.invoke()) {
             return IDLE_STANDBY_INTERVAL_MS
         }
+        if (preferences.fpsLimitUnlocked) {
+            return UNLIMITED_CAPTURE_INTERVAL_MS
+        }
+        val baseIntervalMs = if (activeSpec.preset == "sd") {
+            SD_CAPTURE_INTERVAL_MS
+        } else {
+            HD_CAPTURE_INTERVAL_MS
+        }
         val tempC = cachedTempC
         return when {
             tempC != null && tempC >= 46f -> {
@@ -437,8 +447,7 @@ class CloudFrameBroadcaster(
                 70L
             }
 
-            tempC != null && tempC >= 40f -> 45L
-            else -> MIN_CAPTURE_INTERVAL_MS
+            else -> baseIntervalMs
         }
     }
 
@@ -609,7 +618,9 @@ class CloudFrameBroadcaster(
     }
 
     companion object {
-        private const val MIN_CAPTURE_INTERVAL_MS = 33L
+        private const val HD_CAPTURE_INTERVAL_MS = 50L
+        private const val SD_CAPTURE_INTERVAL_MS = 66L
+        private const val UNLIMITED_CAPTURE_INTERVAL_MS = 0L
         private const val IDLE_STANDBY_INTERVAL_MS = 250L
         private const val IDLE_POLL_MS = 12L
         private const val UPLOAD_WORKER_COUNT = 2
@@ -617,7 +628,7 @@ class CloudFrameBroadcaster(
         private const val MIN_ADAPTIVE_JPEG_QUALITY = 42
         private const val TELEMETRY_CACHE_INTERVAL_MS = 4_000L
 
-        private val SPEC_SD = QualitySpec("sd", 640, 360, 54)
+        private val SPEC_SD = QualitySpec("sd", 854, 480, 48)
         private val SPEC_HD = QualitySpec("hd", 960, 540, 60)
         private val SPEC_FHD = QualitySpec("fhd", 1280, 720, 68)
 

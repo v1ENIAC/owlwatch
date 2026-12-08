@@ -245,6 +245,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private var isMicActive: Boolean = false
     private var isHeadphonesTemporarilyMutedByMic: Boolean = false
     private var isFlashEnabled: Boolean = false
+    private var activeHttpQualityPreset: String = "hd"
     private var isFullscreenImmersive: Boolean = false
     private var pendingBtAction: (() -> Unit)? = null
 
@@ -655,6 +656,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         userWantsHeadphonesListening = false
         isHeadphonesTemporarilyMutedByMic = false
         isFlashEnabled = false
+        activeHttpQualityPreset = "hd"
         isFullscreenImmersive = false
         activeRotationTargetKey = when (selectedMode) {
             MainActivity.BroadcastMode.CLOSED_NETWORK -> "lan:${resolvedHttpHost.orEmpty()}:$resolvedHttpPort"
@@ -1172,20 +1174,20 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
         binding.ivViewerModeIcon.setImageResource(modeIconRes)
 
-        // Yalnızca Bluetooth modunda SD / HD kalite butonu görünür
-        if (selectedMode == MainActivity.BroadcastMode.BLUETOOTH) {
-            binding.btnBtQuality.visibility = View.VISIBLE
-            renderBluetoothQualityBadge()
-        } else {
-            binding.btnBtQuality.visibility = View.GONE
-        }
+        // Tüm izleme modlarında (Bluetooth, Kapalı Devre, Uzaktan) SD / HD kalite butonu görünür
+        binding.btnBtQuality.visibility = View.VISIBLE
+        renderQualityBadge()
 
         binding.tvBroadcasterBattery.setText(R.string.viewer_battery_unknown)
         binding.tvThermalBadge.visibility = View.GONE
     }
 
-    private fun renderBluetoothQualityBadge() {
-        val isHd = preferences.bluetoothProfile == BluetoothQuality.HD_3FPS
+    private fun renderQualityBadge() {
+        val isHd = if (selectedMode == MainActivity.BroadcastMode.BLUETOOTH) {
+            preferences.bluetoothProfile == BluetoothQuality.HD_3FPS
+        } else {
+            activeHttpQualityPreset == "hd"
+        }
         binding.btnBtQuality.setText(if (isHd) R.string.viewer_bt_quality_hd else R.string.viewer_bt_quality_sd)
         binding.btnBtQuality.setTextColor(
             ContextCompat.getColor(
@@ -1200,20 +1202,35 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun setupActiveControlBar() {
         binding.btnBtQuality.setOnClickListener {
-            val next = if (preferences.bluetoothProfile == BluetoothQuality.HD_3FPS) {
-                BluetoothQuality.SD_5FPS
+            if (selectedMode == MainActivity.BroadcastMode.BLUETOOTH) {
+                val next = if (preferences.bluetoothProfile == BluetoothQuality.HD_3FPS) {
+                    BluetoothQuality.SD_5FPS
+                } else {
+                    BluetoothQuality.HD_3FPS
+                }
+                preferences.bluetoothProfile = next
+                renderQualityBadge()
+                val preset = if (next == BluetoothQuality.HD_3FPS) "hd" else "sd"
+                btViewerClient?.sendCommand("""{"type":"quality","preset":"$preset"}""")
+                commandListener?.onBluetoothQualityChanged(next)
+                val label = getString(
+                    if (next == BluetoothQuality.HD_3FPS) R.string.viewer_bt_quality_hd else R.string.viewer_bt_quality_sd
+                )
+                Toast.makeText(this, getString(R.string.viewer_bt_quality_toast, label), Toast.LENGTH_SHORT).show()
             } else {
-                BluetoothQuality.HD_3FPS
+                activeHttpQualityPreset = if (activeHttpQualityPreset == "hd") "sd" else "hd"
+                renderQualityBadge()
+                httpViewerClient?.sendCommand("""{"type":"quality","preset":"$activeHttpQualityPreset"}""")
+                Toast.makeText(
+                    this,
+                    if (activeHttpQualityPreset == "hd") {
+                        R.string.viewer_http_quality_toast_hd
+                    } else {
+                        R.string.viewer_http_quality_toast_sd
+                    },
+                    Toast.LENGTH_SHORT
+                ).show()
             }
-            preferences.bluetoothProfile = next
-            renderBluetoothQualityBadge()
-            val preset = if (next == BluetoothQuality.HD_3FPS) "hd" else "sd"
-            btViewerClient?.sendCommand("""{"type":"quality","preset":"$preset"}""")
-            commandListener?.onBluetoothQualityChanged(next)
-            val label = getString(
-                if (next == BluetoothQuality.HD_3FPS) R.string.viewer_bt_quality_hd else R.string.viewer_bt_quality_sd
-            )
-            Toast.makeText(this, getString(R.string.viewer_bt_quality_toast, label), Toast.LENGTH_SHORT).show()
         }
 
         binding.btnControlMic.setOnClickListener {

@@ -176,6 +176,11 @@ class SettingsActivity : AppCompatActivity() {
             preferences.screenOffStreamingEnabled = isChecked
         }
 
+        binding.switchFpsLimitUnlocker.isChecked = preferences.fpsLimitUnlocked
+        binding.switchFpsLimitUnlocker.setOnCheckedChangeListener { _, isChecked ->
+            preferences.fpsLimitUnlocked = isChecked
+        }
+
         binding.switchAmoledOverlay.isChecked = preferences.amoledBlackOverlayEnabled
         binding.switchAmoledOverlay.setOnCheckedChangeListener { _, isChecked ->
             preferences.amoledBlackOverlayEnabled = isChecked

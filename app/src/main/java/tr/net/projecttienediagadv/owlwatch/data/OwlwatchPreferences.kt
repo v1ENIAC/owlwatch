@@ -89,6 +89,12 @@ class OwlwatchPreferences(
             prefs.edit().putBoolean(KEY_THERMAL_THROTTLE, value).apply()
         }
 
+    var fpsLimitUnlocked: Boolean
+        get() = prefs.getBoolean(KEY_FPS_LIMIT_UNLOCKED, DEFAULT_FPS_LIMIT_UNLOCKED)
+        set(value) {
+            prefs.edit().putBoolean(KEY_FPS_LIMIT_UNLOCKED, value).apply()
+        }
+
     var bluetoothProfile: BluetoothQuality
         get() = parseBluetoothQuality(prefs.getString(KEY_BLUETOOTH_PROFILE, null))
         set(value) {
@@ -247,6 +253,7 @@ class OwlwatchPreferences(
         const val KEY_AMOLED_BLACK_OVERLAY = "amoled_black_overlay_enabled"
         const val KEY_IDLE_SLEEP_SECONDS = "idle_sleep_seconds"
         const val KEY_THERMAL_THROTTLE = "thermal_throttle_enabled"
+        const val KEY_FPS_LIMIT_UNLOCKED = "fps_limit_unlocked"
         const val KEY_BLUETOOTH_PROFILE = "bluetooth_profile"
         const val KEY_CUSTOM_BACKGROUND_PATH = "custom_background_path"
         const val KEY_MEMBER_BEARER_TOKEN = "member_bearer_token"
@@ -299,6 +306,7 @@ class OwlwatchPreferences(
         const val MIN_IDLE_SLEEP_SECONDS: Int = 30
         const val MAX_IDLE_SLEEP_SECONDS: Int = 300
         const val DEFAULT_THERMAL_THROTTLE: Boolean = true
+        const val DEFAULT_FPS_LIMIT_UNLOCKED: Boolean = false
         val DEFAULT_BLUETOOTH_PROFILE: BluetoothQuality = BluetoothQuality.SD_5FPS
 
         fun clampIdleSleepSeconds(seconds: Int): Int =
