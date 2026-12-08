@@ -136,6 +136,11 @@
     <string name="broadcaster_btn_start">Yayını Başlat</string>
     <string name="broadcaster_btn_stop">Yayını Durdur</string>
     <string name="broadcaster_status_idle">Yayın hazır • Başlatmak için dokunun</string>
+    <string name="broadcaster_notification_waiting">Yayın hazır • İzleyici bekleniyor</string>
+    <string name="broadcaster_notification_viewers">Yayın aktif • %1$d izleyici bağlı</string>
+    <string name="broadcaster_network_start_failed">Yayın bağlantısı başlatılamadı.</string>
+    <string name="broadcaster_power_settings">Pil ayarları</string>
+    <string name="broadcaster_power_settings_message">Telefon kilitliyken Android ağ erişimini kısıtlayabilir. İzleyicilerin ekranı açmadan bağlanabilmesi için açılan Android ekranında Owlwatch için pil optimizasyonu muafiyetine izin verin.</string>
     <string name="broadcaster_status_live">Yayın aktif • %1$s</string>
     <string name="broadcaster_btn_oled_curtain">Tam Siyah Tasarruf Perdesi (OLED)</string>
     <string name="broadcaster_oled_curtain_hint">Tam siyah tasarruf perdesi aktif • Çıkmak için ekrana basılı tutun</string>
@@ -187,9 +192,9 @@
     <string name="settings_amoled_black_overlay_desc">OLED/AMOLED ekranlarda güç tüketimini azaltmak için tam siyah katman uygular.</string>
     <string name="settings_thermal_throttle">Termal Koruma</string>
     <string name="settings_thermal_throttle_desc">Cihaz ısındığında çözünürlük ve kare hızını otomatik düşürür.</string>
-    <string name="settings_idle_sleep_label">Boşta Kamera Uyku Süresi</string>
+    <string name="settings_idle_sleep_label">Boşta Beklemeye Geçiş Süresi</string>
     <string name="settings_idle_sleep_value">%1$d sn</string>
-    <string name="settings_idle_sleep_desc">Aktif izleyici olmadığında kameranın uyku moduna geçme süresi (30–300 sn).</string>
+    <string name="settings_idle_sleep_desc">Yerel yayında izleyici yokken bu süre sonunda kare hızı düşer. Yeni izleyiciler bağlanmaya devam edebilir.</string>
 
     <!-- Ayarlar: Görüntü İyileştirme -->
     <string name="settings_section_enhancement">Görüntü İyileştirme (İzleyici)</string>

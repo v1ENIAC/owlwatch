@@ -204,8 +204,7 @@ class SettingsActivity : AppCompatActivity() {
         binding.tvOemBatteryHint.setText(hintRes)
 
         binding.btnRemoveBatteryRestriction.setOnClickListener {
-            val intent = OemBatteryHelper.createIgnoreBatteryOptimizationsIntent(this)
-            OemBatteryHelper.launchSafely(this, intent)
+            OemBatteryHelper.launchBatteryOptimizationSettings(this)
         }
 
         if (detectedOem == OemFamily.OTHER) {

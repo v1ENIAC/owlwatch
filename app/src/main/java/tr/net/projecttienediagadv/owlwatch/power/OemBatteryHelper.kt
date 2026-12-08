@@ -27,25 +27,14 @@ object OemBatteryHelper {
         }.getOrDefault(false)
     }
 
-    /**
-     * Standart Android `ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS` intent'ini üretir.
-     * Cihazda çözümlenemezse pil optimizasyonu listesine, o da yoksa uygulama detaylarına düşer.
-     */
+    /** Opens the Android consent dialog, falling back to the battery settings list. */
     @SuppressLint("BatteryLife")
-    fun createIgnoreBatteryOptimizationsIntent(context: Context): Intent {
-        val requestIntent = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
+    fun launchBatteryOptimizationSettings(context: Context): Boolean {
+        val request = Intent(Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS).apply {
             data = Uri.parse("package:${context.packageName}")
         }
-        if (isResolvable(context, requestIntent)) {
-            return requestIntent
-        }
-
-        val listIntent = Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
-        if (isResolvable(context, listIntent)) {
-            return listIntent
-        }
-
-        return createAppDetailsIntent(context)
+        if (runCatching { context.startActivity(request) }.isSuccess) return true
+        return launchSafely(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
     }
 
     /**
