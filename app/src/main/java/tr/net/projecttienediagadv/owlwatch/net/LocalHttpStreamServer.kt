@@ -73,6 +73,9 @@ class LocalHttpStreamServer(
     private var activePin: String = ""
 
     @Volatile
+    private var localBroadcastId: String? = null
+
+    @Volatile
     private var latestFrame: FrameSnapshot? = null
 
     @Volatile
@@ -92,12 +95,17 @@ class LocalHttpStreamServer(
 
     fun isRunning(): Boolean = running.get()
 
+    fun setLocalBroadcastId(id: String?) {
+        require(id == null || LanBroadcastIdentity.isValidId(id))
+        localBroadcastId = id
+    }
+
     fun getActiveViewerCount(): Int = if (running.get()) activeViewerCountCache else 0
 
     /**
      * Belirtilen TCP portunda PIN korumalı HTTP/1.1 akış sunucusunu başlatır.
      */
-    fun start(port: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT, pin: String) {
+    fun start(port: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT, pin: String, broadcastId: String? = null) {
         require(port in ClosedNetworkTransport.MIN_PORT..ClosedNetworkTransport.MAX_PORT) {
             "Geçersiz port: $port"
         }
@@ -106,6 +114,7 @@ class LocalHttpStreamServer(
         stop()
 
         activePin = pin.trim()
+        setLocalBroadcastId(broadcastId)
         activePort = port
         seqCounter.set(0L)
         latestFrame = null
@@ -309,7 +318,20 @@ class LocalHttpStreamServer(
                     val path = if (qIndex >= 0) rawTarget.substring(0, qIndex) else rawTarget
                     val queryParams = if (qIndex >= 0) parseQueryParams(rawTarget.substring(qIndex + 1)) else emptyMap()
 
-                    val suppliedPin = headers["x-owl-pin"] ?: queryParams["pin"] ?: ""
+                    val requestedId = headers[LanBroadcastIdentity.ID_HEADER.lowercase(Locale.ROOT)]
+                    if (requestedId != null && requestedId != localBroadcastId) {
+                        writeJsonResponse(
+                            output, LanBroadcastIdentity.ID_MISMATCH, "Conflict",
+                            """{"error":"broadcast_id_changed"}""", keepAlive = false
+                        )
+                        break
+                    }
+                    val suppliedPin = if (requestedId != null) {
+                        headers[LanBroadcastIdentity.PASSWORD_HEADER.lowercase(Locale.ROOT)]
+                            ?.let(LanBroadcastIdentity::decodePassword).orEmpty()
+                    } else {
+                        headers["x-owl-pin"] ?: queryParams["pin"] ?: ""
+                    }
                     if (!constantTimeEquals(activePin, suppliedPin)) {
                         writeJsonResponse(output, 401, "Unauthorized", """{"error":"unauthorized"}""", keepAlive = false)
                         break

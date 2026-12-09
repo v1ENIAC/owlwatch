@@ -46,6 +46,7 @@ import tr.net.projecttienediagadv.owlwatch.data.BluetoothQuality
 import tr.net.projecttienediagadv.owlwatch.data.OwlwatchPreferences
 import tr.net.projecttienediagadv.owlwatch.databinding.ActivityBroadcasterBinding
 import tr.net.projecttienediagadv.owlwatch.net.ClosedNetworkTransport
+import tr.net.projecttienediagadv.owlwatch.net.LanBroadcastIdentity
 import tr.net.projecttienediagadv.owlwatch.net.CloudPairAndStreamClient
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetry
 import tr.net.projecttienediagadv.owlwatch.power.OemBatteryHelper
@@ -155,6 +156,7 @@ class BroadcasterActivity : AppCompatActivity() {
             remoteEndpoint = resolveLocalIpEndpoint(activeRemotePort)
         }
         binding.tvRemoteIp.text = remoteEndpoint
+        renderLocalBroadcastId(preferences.getLocalBroadcastId())
 
         binding.switchPinLocal.isChecked = preferences.pinLocalLocked
         if (preferences.pinLocalLocked) {
@@ -318,6 +320,13 @@ class BroadcasterActivity : AppCompatActivity() {
                 preferences.pinnedRemotePin = null
                 preferences.pinnedRemoteEndpoint = null
             }
+        }
+
+        binding.btnRefreshLocalBroadcastId.setOnClickListener {
+            renderLocalBroadcastId(preferences.renewLocalBroadcastId())
+        }
+        binding.btnRefreshActiveLocalBroadcastId.setOnClickListener {
+            startService(BroadcasterForegroundService.createRefreshLocalIdIntent(this))
         }
 
         binding.btnRefreshRemoteIp.setOnClickListener {
@@ -517,8 +526,8 @@ class BroadcasterActivity : AppCompatActivity() {
         when (selectedMode) {
             MainActivity.BroadcastMode.CLOSED_NETWORK -> {
                 val pin = binding.etLocalPin.text?.toString()?.trim().orEmpty()
-                if (pin.length < 4) {
-                    Toast.makeText(this, R.string.broadcaster_pin_required, Toast.LENGTH_SHORT).show()
+                if (!LanBroadcastIdentity.isValidPassword(pin)) {
+                    binding.etLocalPin.error = getString(R.string.lan_password_required)
                     return
                 }
                 if (!ensureCameraPermission()) return
@@ -622,9 +631,20 @@ class BroadcasterActivity : AppCompatActivity() {
         startService(BroadcasterForegroundService.createStopIntent(this))
     }
 
+    private fun renderLocalBroadcastId(id: String) {
+        val label = getString(R.string.lan_id_value, id)
+        binding.tvLocalBroadcastId.text = label
+        binding.tvActiveLocalBroadcastId.text = label
+    }
+
     private fun renderBroadcastState(state: BroadcasterForegroundService.State) {
         val previous = lastBroadcastState
         lastBroadcastState = state
+        if (state.localBroadcastId != previous.localBroadcastId) {
+            binding.layoutActiveLocalBroadcastId.visibility =
+                if (state.localBroadcastId == null) View.GONE else View.VISIBLE
+            state.localBroadcastId?.let(::renderLocalBroadcastId)
+        }
         val mode = state.mode
         if (mode == null) {
             if (state.status != null && state.status != previous.status) {

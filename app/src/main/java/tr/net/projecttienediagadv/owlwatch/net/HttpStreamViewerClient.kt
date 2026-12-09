@@ -1,6 +1,7 @@
 package tr.net.projecttienediagadv.owlwatch.net
 
 import android.content.Context
+import android.net.Network
 import java.io.ByteArrayOutputStream
 import java.io.EOFException
 import java.io.InputStream
@@ -9,6 +10,7 @@ import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.HttpURLConnection
 import java.net.InetAddress
+import java.net.Proxy
 import java.net.SocketTimeoutException
 import java.net.URL
 import java.nio.charset.StandardCharsets
@@ -31,7 +33,9 @@ class HttpStreamViewerClient(
     port: Int,
     private val pin: String,
     private val listener: Listener,
-    @Suppress("UNUSED_PARAMETER") context: Context? = null
+    @Suppress("UNUSED_PARAMETER") context: Context? = null,
+    private val broadcastId: String? = null,
+    private val lanNetwork: Network? = null
 ) {
 
     interface Listener {
@@ -46,21 +50,20 @@ class HttpStreamViewerClient(
             fps: Double
         )
         fun onUnauthorized()
+        fun onBroadcastIdChanged() {}
         fun onMaxViewersReached()
         fun onError(message: String)
     }
 
     private val viewerId: String = UUID.randomUUID().toString()
+    private val lanPassword = broadcastId?.let { LanBroadcastIdentity.encodePassword(pin) }
     private val running = AtomicBoolean(false)
     private val connectedNotified = AtomicBoolean(false)
     private val lastSeq = AtomicLong(0L)
     private val commandExecutor = Executors.newSingleThreadExecutor()
 
-    @Volatile
-    private var currentHost: String = host.trim().removePrefix("/")
-
-    @Volatile
-    private var currentPort: Int = port
+    private val currentHost = host.trim().removePrefix("/")
+    private val currentPort = port
 
     @Volatile
     private var pollThread: Thread? = null
@@ -79,20 +82,6 @@ class HttpStreamViewerClient(
     }
 
     fun isRunning(): Boolean = running.get()
-
-    /**
-     * Yayıncının IP/Port bilgisi LAN keşfiyle güncellendiğinde etkin hedefi canlı olarak değiştirir
-     * ve bekleyen HTTP isteğini keserek hemen yeni adrese bağlanmayı sağlar.
-     */
-    fun updateEndpoint(newHost: String, newPort: Int) {
-        val cleaned = newHost.trim().removePrefix("/")
-        if (cleaned.isEmpty() || newPort !in 1..65535) return
-        if (cleaned == currentHost && newPort == currentPort) return
-        currentHost = cleaned
-        currentPort = newPort
-        lastSeq.set(0L)
-        disconnectActiveConnectionAsync()
-    }
 
     fun stop() {
         val wasRunning = running.getAndSet(false)
@@ -151,14 +140,13 @@ class HttpStreamViewerClient(
             var conn: HttpURLConnection? = null
             try {
                 val url = URL("http://$hostPart:$targetPort/frame?afterSeq=$afterSeq&wait=1")
-                val opened = (url.openConnection() as HttpURLConnection).apply {
+                val opened = openConnection(url).apply {
                     requestMethod = "GET"
                     connectTimeout = CONNECT_TIMEOUT_MS
                     readTimeout = READ_TIMEOUT_MS
                     useCaches = false
                     doInput = true
-                    setRequestProperty("X-Owl-Pin", pin)
-                    setRequestProperty("X-Owl-Viewer-Id", viewerId)
+                    setViewerHeaders()
                     setRequestProperty("Connection", "keep-alive")
                 }
                 conn = opened
@@ -212,6 +200,15 @@ class HttpStreamViewerClient(
                         return
                     }
 
+                    LanBroadcastIdentity.ID_MISMATCH -> {
+                        if (broadcastId == null) throw EOFException("Beklenmeyen HTTP durum kodu: $statusCode")
+                        runCatching { opened.errorStream?.use { drainStream(it) } }
+                        if (activeConnection === opened) activeConnection = null
+                        running.set(false)
+                        listener.onBroadcastIdChanged()
+                        return
+                    }
+
                     429 -> {
                         runCatching { opened.errorStream?.use { drainStream(it) } }
                         if (activeConnection === opened) {
@@ -236,11 +233,6 @@ class HttpStreamViewerClient(
                 }
                 if (err is Error && err !is AssertionError) throw err
                 if (!running.get()) return
-                // Hedef anlık değiştiyse yeni hedefe hemen bağlan, hata sayma.
-                if (currentHost != targetHost || currentPort != targetPort) {
-                    lastSeq.set(0L)
-                    continue
-                }
                 lastSeq.set(0L)
                 consecutiveErrors++
 
@@ -277,6 +269,7 @@ class HttpStreamViewerClient(
             val payload = UDP_WAKE_PAYLOAD.toByteArray(StandardCharsets.UTF_8)
             val addr = InetAddress.getByName(targetHost)
             DatagramSocket().use { socket ->
+                lanNetwork?.bindSocket(socket)
                 socket.soTimeout = 300
                 val packet = DatagramPacket(
                     payload,
@@ -289,6 +282,25 @@ class HttpStreamViewerClient(
         }
     }
 
+    private fun openConnection(url: URL): HttpURLConnection =
+        if (broadcastId == null) {
+            url.openConnection() as HttpURLConnection
+        } else {
+            (lanNetwork?.openConnection(url, Proxy.NO_PROXY) ?: url.openConnection(Proxy.NO_PROXY))
+                .let { it as HttpURLConnection }
+                .apply { instanceFollowRedirects = false }
+        }
+
+    private fun HttpURLConnection.setViewerHeaders() {
+        if (broadcastId != null) {
+            setRequestProperty(LanBroadcastIdentity.ID_HEADER, broadcastId)
+            setRequestProperty(LanBroadcastIdentity.PASSWORD_HEADER, lanPassword)
+        } else {
+            setRequestProperty("X-Owl-Pin", pin)
+        }
+        setRequestProperty("X-Owl-Viewer-Id", viewerId)
+    }
+
     private fun sendCommandBlocking(jsonBody: String) {
         val targetHost = currentHost
         val targetPort = currentPort
@@ -296,7 +308,7 @@ class HttpStreamViewerClient(
         runCatching {
             val payload = jsonBody.toByteArray(StandardCharsets.UTF_8)
             val url = URL("http://$hostPart:$targetPort/command")
-            val conn = (url.openConnection() as HttpURLConnection).apply {
+            val conn = openConnection(url).apply {
                 requestMethod = "POST"
                 connectTimeout = COMMAND_TIMEOUT_MS
                 readTimeout = COMMAND_TIMEOUT_MS
@@ -304,8 +316,7 @@ class HttpStreamViewerClient(
                 doOutput = true
                 doInput = true
                 setFixedLengthStreamingMode(payload.size)
-                setRequestProperty("X-Owl-Pin", pin)
-                setRequestProperty("X-Owl-Viewer-Id", viewerId)
+                setViewerHeaders()
                 setRequestProperty("Content-Type", "application/json")
                 setRequestProperty("Connection", "keep-alive")
             }

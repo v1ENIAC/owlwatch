@@ -2,6 +2,7 @@ package tr.net.projecttienediagadv.owlwatch.data
 
 import android.content.Context
 import android.content.SharedPreferences
+import tr.net.projecttienediagadv.owlwatch.net.LanBroadcastIdentity
 import tr.net.projecttienediagadv.owlwatch.security.DeviceRole
 import java.net.URLDecoder
 import java.net.URLEncoder
@@ -151,6 +152,16 @@ class OwlwatchPreferences(
             prefs.edit().putBoolean(KEY_CLOUD_PANEL_UNLOCKED, value).apply()
         }
 
+    fun getLocalBroadcastId(): String =
+        prefs.getString(KEY_LOCAL_BROADCAST_ID, null)
+            ?.takeIf(LanBroadcastIdentity::isValidId) ?: renewLocalBroadcastId()
+
+    fun renewLocalBroadcastId(): String {
+        val next = LanBroadcastIdentity.newId(prefs.getString(KEY_LOCAL_BROADCAST_ID, null))
+        prefs.edit().putString(KEY_LOCAL_BROADCAST_ID, next).apply()
+        return next
+    }
+
     var pinLocalLocked: Boolean
         get() = prefs.getBoolean(KEY_PIN_LOCAL_LOCKED, false)
         set(value) {
@@ -280,6 +291,7 @@ class OwlwatchPreferences(
         const val KEY_MEMBER_BEARER_TOKEN = "member_bearer_token"
         const val KEY_OTA_MANIFEST_ETAG = "ota_manifest_etag"
         const val KEY_CLOUD_PANEL_UNLOCKED = "cloud_panel_unlocked"
+        private const val KEY_LOCAL_BROADCAST_ID = "local_broadcast_id"
         const val KEY_PIN_LOCAL_LOCKED = "pin_local_locked"
         const val KEY_PINNED_LOCAL_PIN = "pinned_local_pin"
         const val KEY_PIN_REMOTE_LOCKED = "pin_remote_locked"

@@ -17,8 +17,6 @@ import android.graphics.RectF
 import android.os.Build
 import android.os.Bundle
 import android.provider.Settings
-import android.text.Editable
-import android.text.TextWatcher
 import android.view.Gravity
 import android.view.MotionEvent
 import android.view.SurfaceHolder
@@ -49,6 +47,7 @@ import tr.net.projecttienediagadv.owlwatch.net.BluetoothStreamViewerClient
 import tr.net.projecttienediagadv.owlwatch.net.ClosedNetworkTransport
 import tr.net.projecttienediagadv.owlwatch.net.DiscoveredDevice
 import tr.net.projecttienediagadv.owlwatch.net.HttpStreamViewerClient
+import tr.net.projecttienediagadv.owlwatch.net.LanBroadcastIdentity
 import tr.net.projecttienediagadv.owlwatch.power.ThermalAndPowerManager
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetry
 import tr.net.projecttienediagadv.owlwatch.power.ThermalLevel
@@ -201,8 +200,17 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private val rotationState = ViewerRotationState()
     private var selectedMode: MainActivity.BroadcastMode = MainActivity.BroadcastMode.CLOSED_NETWORK
     private var selectedBtDeviceName: String? = null
-    private var discoveredLocalDevice: DiscoveredDevice? = null
+    private class LanWatch(val id: String, val password: String) {
+        var endpoint: DiscoveredDevice? = null
+        var retiredEndpoint: DiscoveredDevice? = null
+    }
 
+    private var lanWatch: LanWatch? = null
+    private var lanDiscoveryToken: Any? = null
+    private var needsLanDiscovery = false
+    private var viewerStarted = false
+
+    @Volatile
     private var httpViewerClient: HttpStreamViewerClient? = null
     private var btViewerClient: BluetoothStreamViewerClient? = null
 
@@ -222,25 +230,11 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     private val renderScheduled = AtomicBoolean(false)
 
     @Volatile
-    private var activeHttpHost: String = ""
-
-    @Volatile
-    private var activeHttpPort: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT
-
-    @Volatile
-    private var lastRecoveryDiscoveryMs: Long = 0L
-
-    @Volatile
-    private var isRecoveryDiscovering: Boolean = false
-
-    @Volatile
     private var isConnectedToStream: Boolean = false
 
     @Volatile
     private var hasReceivedFirstFrame: Boolean = false
 
-    private var userEditedLocalIp: Boolean = false
-    private var isAutoFillingLocalIp: Boolean = false
     private var userWantsHeadphonesListening: Boolean = false
     private var isMicActive: Boolean = false
     private var isHeadphonesTemporarilyMutedByMic: Boolean = false
@@ -309,13 +303,13 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onStart() {
         super.onStart()
-        if (!isConnectedToStream && selectedMode == MainActivity.BroadcastMode.CLOSED_NETWORK) {
-            startLocalDiscovery()
-        }
+        viewerStarted = true
+        if (needsLanDiscovery) startLanDiscovery()
     }
 
     override fun onStop() {
-        closedNetworkTransport?.stopDiscovery()
+        viewerStarted = false
+        stopLanDiscovery()
         super.onStop()
     }
 
@@ -347,7 +341,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     override fun onDestroy() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        stopRecoveryDiscovery()
+        stopLanDiscovery()
+        lanWatch = null
+        needsLanDiscovery = false
         stopActiveViewerClients()
         pendingRenderFrame.set(null)
         lastJpegBytes = null
@@ -421,7 +417,6 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             hideSoftKeyboard()
             selectedMode = MainActivity.BroadcastMode.CLOSED_NETWORK
             renderViewerModeSelector()
-            startLocalDiscovery()
         }
         binding.cardViewerModeRemote.setOnClickListener {
             hideSoftKeyboard()
@@ -442,7 +437,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 false
             }
         }
-        binding.etViewerLocalIp.setOnEditorActionListener(hideOnDoneListener)
+        binding.etViewerLocalId.setOnEditorActionListener(hideOnDoneListener)
         binding.etViewerLocalPin.setOnEditorActionListener(hideOnDoneListener)
         binding.etViewerRemotePin.setOnEditorActionListener(hideOnDoneListener)
         binding.etViewerRemoteIp.setOnEditorActionListener(hideOnDoneListener)
@@ -470,16 +465,6 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
             }
         }
-
-        binding.etViewerLocalIp.addTextChangedListener(object : TextWatcher {
-            override fun beforeTextChanged(s: CharSequence?, start: Int, count: Int, after: Int) = Unit
-            override fun onTextChanged(s: CharSequence?, start: Int, before: Int, count: Int) = Unit
-            override fun afterTextChanged(s: Editable?) {
-                if (!isAutoFillingLocalIp) {
-                    userEditedLocalIp = !s.isNullOrBlank()
-                }
-            }
-        })
 
         binding.btnPasteIp.setOnClickListener {
             pasteIpFromClipboard()
@@ -558,33 +543,6 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun startLocalDiscovery() {
-        binding.tvLocalDiscoveryStatus.setText(R.string.viewer_local_scanning)
-        val transport = closedNetworkTransport ?: ClosedNetworkTransport(this).also {
-            closedNetworkTransport = it
-        }
-        transport.discoverBroadcasters(
-            enableUdpBroadcastFallback = true,
-            callback = object : ClosedNetworkTransport.DiscoveryCallback {
-                override fun onDeviceFound(device: DiscoveredDevice) {
-                    discoveredLocalDevice = device
-                    runOnUiThread {
-                        binding.tvLocalDiscoveryStatus.text =
-                            getString(R.string.viewer_local_found, "${device.name} (${device.hostAddress})")
-                        val currentText = binding.etViewerLocalIp.text?.toString()?.trim().orEmpty()
-                        val looksLikeIpv6 = currentText.count { it == ':' } > 1
-                        val shouldAutoFill = currentText.isEmpty() || looksLikeIpv6 || !userEditedLocalIp
-                        if (shouldAutoFill && ClosedNetworkTransport.isPrivateLanIpv4(device.hostAddress)) {
-                            isAutoFillingLocalIp = true
-                            binding.etViewerLocalIp.setText("${device.hostAddress}:${device.port}")
-                            isAutoFillingLocalIp = false
-                        }
-                    }
-                }
-            }
-        )
-    }
-
     private fun pasteIpFromClipboard() {
         val clipboard = getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
         val text = clipboard?.primaryClip?.getItemAt(0)?.coerceToText(this)?.toString()?.trim()
@@ -601,6 +559,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         var resolvedHttpHost: String? = null
         var resolvedHttpPort: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT
         var resolvedHttpPin = ""
+        var localWatch: LanWatch? = null
 
         when (selectedMode) {
             MainActivity.BroadcastMode.BLUETOOTH -> {
@@ -611,21 +570,17 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
 
             MainActivity.BroadcastMode.CLOSED_NETWORK -> {
-                val pin = binding.etViewerLocalPin.text?.toString()?.trim().orEmpty()
-                if (pin.length < 4) {
-                    Toast.makeText(this, R.string.viewer_pin_required, Toast.LENGTH_SHORT).show()
+                val id = binding.etViewerLocalId.text?.toString()?.trim().orEmpty()
+                if (!LanBroadcastIdentity.isValidId(id)) {
+                    binding.etViewerLocalId.error = getString(R.string.viewer_local_id_required)
                     return
                 }
-                val rawIp = binding.etViewerLocalIp.text?.toString()?.trim().orEmpty()
-                    .ifEmpty { discoveredLocalDevice?.let { "${it.hostAddress}:${it.port}" }.orEmpty() }
-                val parsed = HttpStreamViewerClient.parseHostPort(rawIp)
-                if (parsed == null) {
-                    Toast.makeText(this, R.string.viewer_local_ip_required, Toast.LENGTH_LONG).show()
+                val password = binding.etViewerLocalPin.text?.toString()?.trim().orEmpty()
+                if (!LanBroadcastIdentity.isValidPassword(password)) {
+                    binding.etViewerLocalPin.error = getString(R.string.lan_password_required)
                     return
                 }
-                resolvedHttpHost = parsed.first
-                resolvedHttpPort = parsed.second
-                resolvedHttpPin = pin
+                localWatch = LanWatch(id, password)
             }
 
             MainActivity.BroadcastMode.REMOTE -> {
@@ -647,7 +602,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
 
         stopActiveViewerClients()
-        closedNetworkTransport?.stopDiscovery()
+        stopLanDiscovery()
+        lanWatch = localWatch
+        needsLanDiscovery = false
 
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
         isConnectedToStream = true
@@ -659,7 +616,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         activeHttpQualityPreset = "sd"
         isFullscreenImmersive = false
         activeRotationTargetKey = when (selectedMode) {
-            MainActivity.BroadcastMode.CLOSED_NETWORK -> "lan:${resolvedHttpHost.orEmpty()}:$resolvedHttpPort"
+            MainActivity.BroadcastMode.CLOSED_NETWORK -> "lan:${localWatch?.id}"
             MainActivity.BroadcastMode.REMOTE -> "remote:${resolvedHttpHost.orEmpty()}:$resolvedHttpPort"
             MainActivity.BroadcastMode.BLUETOOTH -> "bt:${selectedBtDeviceName.orEmpty()}"
         }
@@ -670,17 +627,20 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         renderStage()
 
         val endpointLabel = when (selectedMode) {
-            MainActivity.BroadcastMode.CLOSED_NETWORK,
+            MainActivity.BroadcastMode.CLOSED_NETWORK -> localWatch?.id.orEmpty()
             MainActivity.BroadcastMode.REMOTE -> "${resolvedHttpHost.orEmpty()}:$resolvedHttpPort"
 
             MainActivity.BroadcastMode.BLUETOOTH -> selectedBtDeviceName.orEmpty()
         }
         binding.tvViewerLiveBadge.setText(R.string.viewer_connecting_badge)
-        binding.tvViewerConnectionStatus.text = getString(R.string.viewer_connecting_overlay, endpointLabel)
+        binding.tvViewerConnectionStatus.text = getString(
+            if (localWatch != null) R.string.viewer_local_searching else R.string.viewer_connecting_overlay,
+            endpointLabel
+        )
         binding.tvViewerConnectionStatus.visibility = View.VISIBLE
 
         when (selectedMode) {
-            MainActivity.BroadcastMode.CLOSED_NETWORK,
+            MainActivity.BroadcastMode.CLOSED_NETWORK -> startLanDiscovery()
             MainActivity.BroadcastMode.REMOTE -> {
                 val host = resolvedHttpHost ?: return
                 startHttpViewerClient(host, resolvedHttpPort, resolvedHttpPin)
@@ -694,9 +654,8 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
     }
 
     private fun onFrameActiveUi() {
-        if (isRecoveryDiscovering) {
-            stopRecoveryDiscovery()
-        }
+        needsLanDiscovery = false
+        stopLanDiscovery()
         if (binding.tvViewerConnectionStatus.visibility != View.GONE) {
             binding.tvViewerConnectionStatus.visibility = View.GONE
         }
@@ -707,20 +666,21 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun startHttpViewerClient(host: String, port: Int, pin: String) {
-        activeHttpHost = host
-        activeHttpPort = port
-        lastRecoveryDiscoveryMs = 0L
-        stopRecoveryDiscovery()
-        val client = HttpStreamViewerClient(
+    private fun startHttpViewerClient(host: String, port: Int, pin: String, device: DiscoveredDevice? = null) {
+        val watch = lanWatch
+        httpViewerClient?.stop()
+        lateinit var client: HttpStreamViewerClient
+        client = HttpStreamViewerClient(
             host = host,
             port = port,
             pin = pin,
             context = applicationContext,
+            broadcastId = watch?.id,
+            lanNetwork = device?.network,
             listener = object : HttpStreamViewerClient.Listener {
                 override fun onConnected() {
                     runOnUiThread {
-                        if (isConnectedToStream) {
+                        if (isConnectedToStream && httpViewerClient === client) {
                             onFrameActiveUi()
                         }
                     }
@@ -735,10 +695,11 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     flashOn: Boolean,
                     fps: Double
                 ) {
+                    if (httpViewerClient !== client) return
                     enqueueFrameRender(jpegBytes)
                     val telemetry = buildTelemetrySnapshot(battery, isCharging, tempC)
                     runOnUiThread {
-                        if (!isConnectedToStream) return@runOnUiThread
+                        if (!isConnectedToStream || httpViewerClient !== client) return@runOnUiThread
                         onFrameActiveUi()
                         isFlashEnabled = flashOn
                         updateBroadcasterTelemetry(telemetry)
@@ -751,6 +712,7 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
                 override fun onUnauthorized() {
                     runOnUiThread {
+                        if (httpViewerClient !== client) return@runOnUiThread
                         Toast.makeText(
                             this@ViewerActivity,
                             R.string.viewer_error_unauthorized,
@@ -760,8 +722,23 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                     }
                 }
 
+                override fun onBroadcastIdChanged() {
+                    runOnUiThread {
+                        if (watch == null || lanWatch !== watch || httpViewerClient !== client) return@runOnUiThread
+                        watch.retiredEndpoint = watch.endpoint
+                        watch.endpoint = null
+                        httpViewerClient = null
+                        client.stop()
+                        binding.tvViewerLiveBadge.setText(R.string.viewer_connecting_badge)
+                        binding.tvViewerConnectionStatus.text = getString(R.string.viewer_local_id_changed, watch.id)
+                        binding.tvViewerConnectionStatus.visibility = View.VISIBLE
+                        startLanDiscovery()
+                    }
+                }
+
                 override fun onMaxViewersReached() {
                     runOnUiThread {
+                        if (httpViewerClient !== client) return@runOnUiThread
                         Toast.makeText(
                             this@ViewerActivity,
                             R.string.viewer_error_max_viewers,
@@ -772,13 +749,15 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
                 }
 
                 override fun onError(message: String) {
-                    if (isConnectedToStream && selectedMode == MainActivity.BroadcastMode.CLOSED_NETWORK) {
-                        maybeTriggerLanRecoveryDiscovery()
-                    }
                     runOnUiThread {
-                        if (!isConnectedToStream) return@runOnUiThread
-                        binding.tvViewerConnectionStatus.text =
+                        if (!isConnectedToStream || httpViewerClient !== client) return@runOnUiThread
+                        binding.tvViewerLiveBadge.setText(R.string.viewer_connecting_badge)
+                        binding.tvViewerConnectionStatus.text = if (watch != null) {
+                            startLanDiscovery()
+                            getString(R.string.viewer_local_reconnecting, watch.id)
+                        } else {
                             getString(R.string.viewer_waiting_connection_overlay, message)
+                        }
                         binding.tvViewerConnectionStatus.visibility = View.VISIBLE
                     }
                 }
@@ -961,51 +940,43 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         }
     }
 
-    private fun maybeTriggerLanRecoveryDiscovery() {
-        val now = System.currentTimeMillis()
-        if (isRecoveryDiscovering || now - lastRecoveryDiscoveryMs < LAN_RECOVERY_THROTTLE_MS) return
-        lastRecoveryDiscoveryMs = now
-        isRecoveryDiscovering = true
-        runOnUiThread {
-            if (!isConnectedToStream || selectedMode != MainActivity.BroadcastMode.CLOSED_NETWORK) {
-                isRecoveryDiscovering = false
-                return@runOnUiThread
-            }
-            val transport = closedNetworkTransport ?: ClosedNetworkTransport(this).also {
-                closedNetworkTransport = it
-            }
-            transport.discoverBroadcasters(
-                enableUdpBroadcastFallback = true,
-                callback = object : ClosedNetworkTransport.DiscoveryCallback {
-                    override fun onDeviceFound(device: DiscoveredDevice) {
-                        if (!isConnectedToStream || selectedMode != MainActivity.BroadcastMode.CLOSED_NETWORK) return
-                        if (!ClosedNetworkTransport.isPrivateLanIpv4(device.hostAddress)) return
-                        discoveredLocalDevice = device
-                        if (device.hostAddress != activeHttpHost || device.port != activeHttpPort) {
-                            activeHttpHost = device.hostAddress
-                            activeHttpPort = device.port
-                            httpViewerClient?.updateEndpoint(device.hostAddress, device.port)
-                            stopRecoveryDiscovery()
-                            runOnUiThread {
-                                if (!isConnectedToStream) return@runOnUiThread
-                                binding.tvViewerConnectionStatus.text = getString(
-                                    R.string.viewer_connecting_overlay,
-                                    "${device.hostAddress}:${device.port}"
-                                )
-                                binding.tvViewerConnectionStatus.visibility = View.VISIBLE
-                            }
-                        }
+    private fun startLanDiscovery() {
+        val watch = lanWatch ?: return
+        needsLanDiscovery = true
+        if (!viewerStarted || lanDiscoveryToken != null) return
+
+        val token = Any()
+        lanDiscoveryToken = token
+        val transport = closedNetworkTransport ?: ClosedNetworkTransport(this).also {
+            closedNetworkTransport = it
+        }
+        transport.discoverBroadcasters(
+            broadcastId = watch.id,
+            callback = object : ClosedNetworkTransport.DiscoveryCallback {
+                override fun onDeviceFound(device: DiscoveredDevice) {
+                    runOnUiThread {
+                        if (lanWatch !== watch || lanDiscoveryToken !== token) return@runOnUiThread
+                        if (!ClosedNetworkTransport.isPrivateLanIpv4(device.hostAddress)) return@runOnUiThread
+                        if (device.sameEndpoint(watch.endpoint) || device.sameEndpoint(watch.retiredEndpoint)) return@runOnUiThread
+
+                        watch.endpoint = device
+                        stopLanDiscovery()
+                        binding.tvViewerConnectionStatus.text = getString(R.string.viewer_local_connecting, watch.id)
+                        startHttpViewerClient(device.hostAddress, device.port, watch.password, device)
                     }
                 }
-            )
-        }
+            }
+        )
     }
 
-    private fun stopRecoveryDiscovery() {
-        if (isRecoveryDiscovering) {
-            isRecoveryDiscovering = false
-            closedNetworkTransport?.stopDiscovery()
-        }
+    private fun DiscoveredDevice.sameEndpoint(other: DiscoveredDevice?) =
+        other != null && hostAddress == other.hostAddress && port == other.port &&
+            (network == other.network || network == null)
+
+    private fun stopLanDiscovery() {
+        if (lanDiscoveryToken == null) return
+        lanDiscoveryToken = null
+        closedNetworkTransport?.stopDiscovery()
     }
 
     private fun triggerImmediateRedraw() {
@@ -1028,15 +999,14 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
 
             MainActivity.BroadcastMode.CLOSED_NETWORK -> {
-                val pin = binding.etViewerLocalPin.text?.toString()?.trim().orEmpty()
-                val typedIp = binding.etViewerLocalIp.text?.toString()?.trim().orEmpty()
-                val target = typedIp.ifEmpty {
-                    discoveredLocalDevice?.let { "${it.hostAddress}:${it.port}" } ?: "Kapalı Devre"
-                }
-                val label = discoveredLocalDevice?.name ?: target
+                val watch = lanWatch ?: return
                 preferences.addConnectionHistory(
                     OwlwatchPreferences.HISTORY_MODE_LAN,
-                    ConnectionHistoryEntry(label = label, target = target, pin = pin)
+                    ConnectionHistoryEntry(
+                        label = getString(R.string.lan_id_value, watch.id),
+                        target = watch.id,
+                        pin = watch.password
+                    )
                 )
             }
 
@@ -1077,7 +1047,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         sectionView: View,
         container: LinearLayout
     ) {
-        val items = preferences.getConnectionHistory(modeKey)
+        val items = preferences.getConnectionHistory(modeKey).filter {
+            modeKey != OwlwatchPreferences.HISTORY_MODE_LAN || LanBroadcastIdentity.isValidId(it.target)
+        }
         container.removeAllViews()
         if (modeKey == OwlwatchPreferences.HISTORY_MODE_BLUETOOTH) {
             sectionView.visibility = View.VISIBLE
@@ -1146,15 +1118,11 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
             }
 
             OwlwatchPreferences.HISTORY_MODE_LAN -> {
-                val currentIp = binding.etViewerLocalIp.text?.toString()?.trim().orEmpty()
-                val currentPin = binding.etViewerLocalPin.text?.toString()?.trim().orEmpty()
-                if (entry.target != "Kapalı Devre") {
-                    binding.etViewerLocalIp.setText(entry.target)
-                }
+                val currentId = binding.etViewerLocalId.text?.toString()?.trim().orEmpty()
+                val currentPassword = binding.etViewerLocalPin.text?.toString()?.trim().orEmpty()
+                binding.etViewerLocalId.setText(entry.target)
                 binding.etViewerLocalPin.setText(entry.pin)
-                if (entry.pin.length >= 4 && currentPin == entry.pin && currentIp == entry.target) {
-                    connectToStream()
-                }
+                if (currentId == entry.target && currentPassword == entry.pin) connectToStream()
             }
 
             OwlwatchPreferences.HISTORY_MODE_REMOTE -> {
@@ -1380,7 +1348,9 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     private fun disconnectToSetup() {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
-        stopRecoveryDiscovery()
+        stopLanDiscovery()
+        lanWatch = null
+        needsLanDiscovery = false
         stopActiveViewerClients()
         pendingRenderFrame.set(null)
         lastJpegBytes = null
@@ -1401,9 +1371,6 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
         hasReceivedFirstFrame = false
         binding.tvViewerConnectionStatus.visibility = View.GONE
         renderStage()
-        if (selectedMode == MainActivity.BroadcastMode.CLOSED_NETWORK) {
-            startLocalDiscovery()
-        }
     }
 
     private fun renderStage() {
@@ -1417,7 +1384,6 @@ class ViewerActivity : AppCompatActivity(), SurfaceHolder.Callback {
 
     companion object {
         const val EXTRA_BROADCAST_MODE = "extra_broadcast_mode"
-        private const val LAN_RECOVERY_THROTTLE_MS = 6_000L
 
         fun createIntent(context: Context, mode: MainActivity.BroadcastMode): Intent =
             Intent(context, ViewerActivity::class.java).apply {

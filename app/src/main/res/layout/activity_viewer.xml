@@ -291,7 +291,7 @@
                         </LinearLayout>
                     </LinearLayout>
 
-                    <!-- 2. Kapalı Devre Keşif + PIN -->
+                    <!-- 2. Kapalı Devre Yayın ID’si + Şifre -->
                     <LinearLayout
                         android:id="@+id/layoutViewerConfigLocal"
                         android:layout_width="match_parent"
@@ -313,12 +313,11 @@
                                 android:background="@drawable/bg_dot_emerald" />
 
                             <TextView
-                                android:id="@+id/tvLocalDiscoveryStatus"
                                 android:layout_width="0dp"
                                 android:layout_height="wrap_content"
                                 android:layout_marginStart="10dp"
                                 android:layout_weight="1"
-                                android:text="@string/viewer_local_scanning"
+                                android:text="@string/viewer_local_same_wifi"
                                 android:textColor="@color/owl_emerald"
                                 android:textSize="12sp"
                                 android:textStyle="bold" />
@@ -328,21 +327,22 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="14dp"
-                            android:text="@string/viewer_ip_label"
+                            android:text="@string/viewer_local_id_label"
                             android:textColor="@color/owl_text_primary"
                             android:textSize="12sp"
                             android:textStyle="bold" />
 
                         <EditText
-                            android:id="@+id/etViewerLocalIp"
+                            android:id="@+id/etViewerLocalId"
                             android:layout_width="match_parent"
                             android:layout_height="48dp"
                             android:layout_marginTop="8dp"
                             android:background="@drawable/bg_input_dark"
                             android:fontFamily="monospace"
-                            android:hint="@string/viewer_local_ip_hint"
+                            android:hint="@string/viewer_local_id_hint"
                             android:importantForAutofill="no"
-                            android:inputType="textUri"
+                            android:inputType="number"
+                            android:maxLength="5"
                             android:paddingHorizontal="14dp"
                             android:textColor="@color/owl_text_primary"
                             android:textColorHint="@color/owl_text_secondary"
@@ -352,7 +352,7 @@
                             android:layout_width="wrap_content"
                             android:layout_height="wrap_content"
                             android:layout_marginTop="14dp"
-                            android:text="@string/viewer_pin_label"
+                            android:text="@string/lan_password_label"
                             android:textColor="@color/owl_text_primary"
                             android:textSize="12sp"
                             android:textStyle="bold" />
@@ -366,9 +366,8 @@
                             android:gravity="center"
                             android:hint="@string/viewer_pin_hint"
                             android:importantForAutofill="no"
-                            android:inputType="numberPassword"
-                            android:letterSpacing="0.3"
-                            android:maxLength="6"
+                            android:inputType="textPassword"
+                            android:maxLength="64"
                             android:paddingHorizontal="16dp"
                             android:textColor="@color/owl_text_primary"
                             android:textColorHint="@color/owl_text_secondary"

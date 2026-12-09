@@ -48,6 +48,7 @@ class BroadcasterForegroundService : Service() {
         val port: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT,
         val useFrontCamera: Boolean = false,
         val viewers: List<String> = emptyList(),
+        val localBroadcastId: String? = null,
         val telemetry: BatteryTelemetry? = null,
         val status: String? = null
     )
@@ -71,6 +72,14 @@ class BroadcasterForegroundService : Service() {
         when (intent?.action) {
             ACTION_START_BROADCAST -> if (session == null) startBroadcast(intent)
             ACTION_STOP_BROADCAST -> stopBroadcast()
+            ACTION_REFRESH_LOCAL_ID -> {
+                val activeSession = session
+                if (activeSession != null && state.value.mode == BroadcastMode.CLOSED_NETWORK) {
+                    val id = OwlwatchPreferences(applicationContext).renewLocalBroadcastId()
+                    activeSession.updateLocalBroadcastId(id)
+                    mutableState.value = state.value.copy(localBroadcastId = id)
+                }
+            }
             else -> if (session == null) stopSelf(startId)
         }
         return START_NOT_STICKY
@@ -92,7 +101,9 @@ class BroadcasterForegroundService : Service() {
         lateinit var startedSession: BroadcastSession
         try {
             ensureNotificationChannel()
-            val initialState = State(mode = mode, port = port, useFrontCamera = useFrontCamera)
+            val preferences = OwlwatchPreferences(applicationContext)
+            val id = if (mode == BroadcastMode.CLOSED_NETWORK) preferences.getLocalBroadcastId() else null
+            val initialState = State(mode = mode, port = port, useFrontCamera = useFrontCamera, localBroadcastId = id)
             ServiceCompat.startForeground(this, NOTIFICATION_ID, buildNotification(initialState), serviceType(mode))
             mutableState.value = initialState
 
@@ -100,9 +111,10 @@ class BroadcasterForegroundService : Service() {
                 context = applicationContext,
                 mode = mode,
                 pin = intent.getStringExtra(EXTRA_PIN).orEmpty(),
+                localBroadcastId = id,
                 port = port,
                 useFrontCamera = useFrontCamera,
-                preferences = OwlwatchPreferences(applicationContext),
+                preferences = preferences,
                 batteryMonitor = batteryMonitor,
                 onViewersChanged = { viewers ->
                     mainHandler.post {
@@ -337,6 +349,7 @@ class BroadcasterForegroundService : Service() {
     companion object {
         private const val TAG = "OwlwatchBroadcast"
         private const val ACTION_START_BROADCAST = "tr.net.projecttienediagadv.owlwatch.action.START_BROADCAST"
+        private const val ACTION_REFRESH_LOCAL_ID = "tr.net.projecttienediagadv.owlwatch.action.REFRESH_LOCAL_ID"
         private const val ACTION_STOP_BROADCAST = "tr.net.projecttienediagadv.owlwatch.action.STOP_BROADCAST"
         private const val EXTRA_MODE = "extra_mode"
         private const val EXTRA_PIN = "extra_pin"
@@ -364,6 +377,9 @@ class BroadcasterForegroundService : Service() {
             putExtra(EXTRA_PORT, port)
             putExtra(EXTRA_FRONT_CAMERA, useFrontCamera)
         }
+
+        fun createRefreshLocalIdIntent(context: Context): Intent =
+            Intent(context, BroadcasterForegroundService::class.java).setAction(ACTION_REFRESH_LOCAL_ID)
 
         fun createStopIntent(context: Context): Intent =
             Intent(context, BroadcasterForegroundService::class.java).setAction(ACTION_STOP_BROADCAST)

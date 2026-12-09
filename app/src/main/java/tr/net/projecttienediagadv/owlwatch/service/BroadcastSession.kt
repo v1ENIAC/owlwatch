@@ -10,6 +10,7 @@ import tr.net.projecttienediagadv.owlwatch.net.BluetoothRfcommServer
 import tr.net.projecttienediagadv.owlwatch.net.ClosedNetworkTransport
 import tr.net.projecttienediagadv.owlwatch.net.CloudPairAndStreamClient
 import tr.net.projecttienediagadv.owlwatch.net.LocalHttpStreamServer
+import tr.net.projecttienediagadv.owlwatch.net.LanBroadcastIdentity
 import tr.net.projecttienediagadv.owlwatch.power.BatteryTelemetryMonitor
 import tr.net.projecttienediagadv.owlwatch.security.SecureTokenStore
 import tr.net.projecttienediagadv.owlwatch.ui.MainActivity.BroadcastMode
@@ -20,6 +21,7 @@ internal class BroadcastSession(
     private val context: Context,
     private val mode: BroadcastMode,
     private val pin: String,
+    private var localBroadcastId: String?,
     private val port: Int,
     private val useFrontCamera: Boolean,
     private val preferences: OwlwatchPreferences,
@@ -108,11 +110,18 @@ internal class BroadcastSession(
     }
 
     fun refreshDiscovery() {
+        val id = localBroadcastId ?: return
         discovery?.registerBroadcaster(
-            serviceName = "Owlwatch-$pin",
+            serviceName = LanBroadcastIdentity.serviceName(id),
             port = port,
             modeLabel = context.getString(R.string.broadcaster_mode_closed_fhd)
         )
+    }
+
+    fun updateLocalBroadcastId(id: String) {
+        localBroadcastId = id
+        httpServer?.setLocalBroadcastId(id)
+        refreshDiscovery()
     }
 
     fun stop() {
@@ -145,7 +154,7 @@ internal class BroadcastSession(
             }
         )
         httpServer = server
-        server.start(port = port, pin = pin)
+        server.start(port = port, pin = pin, broadcastId = localBroadcastId)
         return server.takeIf { it.isRunning() }
     }
 

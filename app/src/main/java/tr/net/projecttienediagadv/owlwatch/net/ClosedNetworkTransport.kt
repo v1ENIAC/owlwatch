@@ -1,9 +1,14 @@
 package tr.net.projecttienediagadv.owlwatch.net
 
 import android.content.Context
+import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.net.nsd.NsdManager
 import android.net.nsd.NsdServiceInfo
 import android.os.Build
+import android.os.SystemClock
+import java.io.IOException
 import java.net.DatagramPacket
 import java.net.DatagramSocket
 import java.net.Inet4Address
@@ -25,8 +30,11 @@ data class DiscoveredDevice(
     val name: String,
     val hostAddress: String,
     val port: Int,
-    val modeLabel: String = ClosedNetworkTransport.DEFAULT_MODE_LABEL
-)
+    val modeLabel: String = ClosedNetworkTransport.DEFAULT_MODE_LABEL,
+    val network: Network? = null
+) {
+    val broadcastId: String? get() = LanBroadcastIdentity.idFromServiceName(name)
+}
 
 /**
  * Mod 1 (Kapalı Ağ) yerel ağ keşif ve bağlantı yöneticisi.
@@ -57,12 +65,12 @@ class ClosedNetworkTransport(context: Context) {
 
     private val ioExecutor: ExecutorService = Executors.newCachedThreadPool()
     private val discoveredMap = ConcurrentHashMap<String, DiscoveredDevice>()
-    private val activeInfoCallbacks = ConcurrentHashMap<String, Any>()
+    private val activeInfoCallbacks = ConcurrentHashMap<Pair<String, Network?>, Any>()
 
     private val isRegistered = AtomicBoolean(false)
     private val isDiscovering = AtomicBoolean(false)
     private val udpResponder = UdpDiscoveryResponder(ioExecutor, DEFAULT_UDP_DISCOVERY_PORT)
-    private val udpDiscoveryRunning = AtomicBoolean(false)
+    private val udpDiscoveryLock = Any()
 
     @Volatile
     private var registrationListener: NsdManager.RegistrationListener? = null
@@ -71,6 +79,7 @@ class ClosedNetworkTransport(context: Context) {
     private var discoveryListener: NsdManager.DiscoveryListener? = null
 
     @Volatile
+    private var discoveryGeneration = 0L
     private var udpDiscoverySocket: DatagramSocket? = null
 
     @Volatile
@@ -163,79 +172,93 @@ class ClosedNetworkTransport(context: Context) {
      */
     fun discoverBroadcasters(
         enableUdpBroadcastFallback: Boolean = true,
+        broadcastId: String? = null,
         callback: DiscoveryCallback
     ) {
+        require(broadcastId == null || LanBroadcastIdentity.isValidId(broadcastId))
         stopDiscovery()
         discoveredMap.clear()
+        val generation = discoveryGeneration
+        val currentCallback = object : DiscoveryCallback {
+            override fun onDeviceFound(device: DiscoveredDevice) {
+                if (discoveryGeneration != generation || (broadcastId != null && device.broadcastId != broadcastId)) return
+                emitDiscoveredDevice(device, callback)
+            }
+
+            override fun onDeviceLost(serviceName: String) {
+                if (discoveryGeneration == generation) callback.onDeviceLost(serviceName)
+            }
+
+            override fun onDiscoveryError(message: String) {
+                if (discoveryGeneration == generation) callback.onDiscoveryError(message)
+            }
+        }
 
         val manager = nsdManager
         if (manager == null) {
-            callback.onDiscoveryError("NsdManager bu cihazda kullanılamıyor.")
-            if (enableUdpBroadcastFallback) {
-                startUdpBroadcastDiscovery(callback)
+            currentCallback.onDiscoveryError("NsdManager bu cihazda kullanılamıyor.")
+        } else {
+            val listener = object : NsdManager.DiscoveryListener {
+                override fun onDiscoveryStarted(regType: String) {
+                    if (discoveryGeneration == generation) isDiscovering.set(true)
+                }
+
+                override fun onServiceFound(service: NsdServiceInfo) {
+                    if (discoveryGeneration != generation || !service.serviceType.contains(SERVICE_TYPE_BASE)) return
+                    if (service.serviceName == registeredServiceName) return
+                    if (broadcastId != null && LanBroadcastIdentity.idFromServiceName(service.serviceName) != broadcastId) return
+                    resolveDiscoveredService(manager, service, generation, currentCallback)
+                }
+
+                override fun onServiceLost(service: NsdServiceInfo) {
+                    if (discoveryGeneration != generation) return
+                    discoveredMap.entries.removeIf { it.value.name == service.serviceName }
+                    currentCallback.onDeviceLost(service.serviceName)
+                }
+
+                override fun onDiscoveryStopped(serviceType: String) {
+                    if (discoveryGeneration == generation) isDiscovering.set(false)
+                }
+
+                override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    if (discoveryGeneration == generation) isDiscovering.set(false)
+                    currentCallback.onDiscoveryError("mDNS keşfi başlatılamadı (kod: $errorCode)")
+                }
+
+                override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
+                    if (discoveryGeneration == generation) isDiscovering.set(false)
+                }
             }
-            return
+
+            discoveryListener = listener
+            runCatching {
+                manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
+            }.onFailure { err ->
+                discoveryListener = null
+                currentCallback.onDiscoveryError(err.message ?: "mDNS keşfi başlatılamadı.")
+            }
         }
 
-        val listener = object : NsdManager.DiscoveryListener {
-            override fun onDiscoveryStarted(regType: String) {
-                isDiscovering.set(true)
-            }
-
-            override fun onServiceFound(service: NsdServiceInfo) {
-                if (!service.serviceType.contains(SERVICE_TYPE_BASE)) return
-                if (service.serviceName == registeredServiceName) return
-                resolveDiscoveredService(manager, service, callback)
-            }
-
-            override fun onServiceLost(service: NsdServiceInfo) {
-                val lostName = service.serviceName
-                discoveredMap.entries.removeIf { it.value.name == lostName }
-                callback.onDeviceLost(lostName)
-            }
-
-            override fun onDiscoveryStopped(serviceType: String) {
-                isDiscovering.set(false)
-            }
-
-            override fun onStartDiscoveryFailed(serviceType: String, errorCode: Int) {
-                isDiscovering.set(false)
-                callback.onDiscoveryError("mDNS keşfi başlatılamadı (kod: $errorCode)")
-            }
-
-            override fun onStopDiscoveryFailed(serviceType: String, errorCode: Int) {
-                isDiscovering.set(false)
-            }
-        }
-
-        discoveryListener = listener
-        runCatching {
-            manager.discoverServices(SERVICE_TYPE, NsdManager.PROTOCOL_DNS_SD, listener)
-        }.onFailure { err ->
-            discoveryListener = null
-            callback.onDiscoveryError(err.message ?: "mDNS keşfi başlatılamadı.")
-        }
-
-        if (enableUdpBroadcastFallback) {
-            startUdpBroadcastDiscovery(callback)
-        }
+        if (enableUdpBroadcastFallback) startUdpBroadcastDiscovery(generation, currentCallback)
     }
 
     /**
      * Aktif mDNS ve UDP broadcast keşfini durdurur.
      */
     fun stopDiscovery() {
-        stopUdpDiscovery()
+        val stoppedCallbacks = synchronized(udpDiscoveryLock) {
+            discoveryGeneration++
+            udpDiscoverySocket?.close()
+            udpDiscoverySocket = null
+            activeInfoCallbacks.values.toList().also { activeInfoCallbacks.clear() }
+        }
         val manager = nsdManager
         if (manager != null && Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            activeInfoCallbacks.values.forEach { cb ->
-                val infoCb = cb as? NsdManager.ServiceInfoCallback
-                if (infoCb != null) {
-                    runCatching { manager.unregisterServiceInfoCallback(infoCb) }
-                }
+            for (callback in stoppedCallbacks) {
+                val infoCallback = callback as? NsdManager.ServiceInfoCallback ?: continue
+                runCatching { manager.unregisterServiceInfoCallback(infoCallback) }
             }
         }
-        activeInfoCallbacks.clear()
 
         val listener = discoveryListener
         discoveryListener = null
@@ -291,12 +314,14 @@ class ClosedNetworkTransport(context: Context) {
     private fun resolveDiscoveredService(
         manager: NsdManager,
         service: NsdServiceInfo,
+        generation: Long,
         callback: DiscoveryCallback
     ) {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+            val key = service.serviceName to service.network
             val infoCallback = object : NsdManager.ServiceInfoCallback {
                 override fun onServiceInfoCallbackRegistrationFailed(errorCode: Int) {
-                    activeInfoCallbacks.remove(service.serviceName)
+                    activeInfoCallbacks.remove(key, this)
                 }
 
                 override fun onServiceUpdated(serviceInfo: NsdServiceInfo) {
@@ -311,31 +336,32 @@ class ClosedNetworkTransport(context: Context) {
                         ?.toString(StandardCharsets.UTF_8)
                         ?.takeIf { it.isNotBlank() }
                         ?: DEFAULT_MODE_LABEL
-                    emitDiscoveredDevice(
+                    callback.onDeviceFound(
                         DiscoveredDevice(
                             name = serviceInfo.serviceName,
                             hostAddress = host,
                             port = port,
-                            modeLabel = mode
-                        ),
-                        callback
+                            modeLabel = mode,
+                            network = serviceInfo.network ?: wifiDiscoveryNetwork()
+                        )
                     )
                 }
 
                 override fun onServiceLost() {
-                    activeInfoCallbacks.remove(service.serviceName)
                     callback.onDeviceLost(service.serviceName)
                 }
 
                 override fun onServiceInfoCallbackUnregistered() {
-                    activeInfoCallbacks.remove(service.serviceName)
+                    activeInfoCallbacks.remove(key, this)
                 }
             }
-            activeInfoCallbacks[service.serviceName] = infoCallback
-            runCatching {
-                manager.registerServiceInfoCallback(service, ioExecutor, infoCallback)
-            }.onFailure {
-                activeInfoCallbacks.remove(service.serviceName)
+            synchronized(udpDiscoveryLock) {
+                if (discoveryGeneration != generation || activeInfoCallbacks.putIfAbsent(key, infoCallback) != null) return
+                runCatching {
+                    manager.registerServiceInfoCallback(service, ioExecutor, infoCallback)
+                }.onFailure {
+                    activeInfoCallbacks.remove(key, infoCallback)
+                }
             }
         } else {
             @Suppress("DEPRECATION")
@@ -353,14 +379,14 @@ class ClosedNetworkTransport(context: Context) {
                             ?.toString(StandardCharsets.UTF_8)
                             ?.takeIf { it.isNotBlank() }
                             ?: DEFAULT_MODE_LABEL
-                        emitDiscoveredDevice(
+                        callback.onDeviceFound(
                             DiscoveredDevice(
                                 name = serviceInfo.serviceName,
                                 hostAddress = host,
                                 port = port,
-                                modeLabel = mode
-                            ),
-                            callback
+                                modeLabel = mode,
+                                network = wifiDiscoveryNetwork()
+                            )
                         )
                     }
                 }
@@ -368,60 +394,70 @@ class ClosedNetworkTransport(context: Context) {
         }
     }
 
-    private fun startUdpBroadcastDiscovery(callback: DiscoveryCallback) {
-        if (!udpDiscoveryRunning.compareAndSet(false, true)) return
+    private fun startUdpBroadcastDiscovery(generation: Long, callback: DiscoveryCallback) {
         ioExecutor.execute {
-            runCatching {
-                val socket = DatagramSocket().apply {
-                    broadcast = true
-                    soTimeout = UDP_SOCKET_TIMEOUT_MS
+            val probe = UDP_PROBE_PAYLOAD.toByteArray(StandardCharsets.UTF_8)
+            val packetBuffer = ByteArray(512)
+            while (discoveryGeneration == generation && !Thread.currentThread().isInterrupted) {
+                val deadline = SystemClock.elapsedRealtime() + UDP_DISCOVERY_WINDOW_MS
+                val wifi = wifiDiscoveryNetwork()
+                val socket = synchronized(udpDiscoveryLock) {
+                    if (discoveryGeneration != generation) return@execute
+                    runCatching { DatagramSocket() }.getOrNull()?.also { udpDiscoverySocket = it }
                 }
-                udpDiscoverySocket = socket
-                val probeBytes = UDP_PROBE_PAYLOAD.toByteArray(StandardCharsets.UTF_8)
+                if (socket != null) {
+                    try {
+                        socket.use {
+                            socket.broadcast = true
+                            socket.soTimeout = UDP_SOCKET_TIMEOUT_MS
+                            wifi?.bindSocket(socket)
+                            for (target in collectBroadcastAddresses(wifi)) {
+                                runCatching {
+                                    socket.send(DatagramPacket(probe, probe.size, target, DEFAULT_UDP_DISCOVERY_PORT))
+                                }
+                            }
 
-                val targets = collectBroadcastAddresses()
-                for (target in targets) {
-                    runCatching {
-                        socket.send(
-                            DatagramPacket(
-                                probeBytes,
-                                probeBytes.size,
-                                target,
-                                DEFAULT_UDP_DISCOVERY_PORT
-                            )
-                        )
+                            while (discoveryGeneration == generation && SystemClock.elapsedRealtime() < deadline) {
+                                val reply = DatagramPacket(packetBuffer, packetBuffer.size)
+                                try {
+                                    socket.receive(reply)
+                                    val host = reply.address?.hostAddress ?: continue
+                                    val payload = String(reply.data, reply.offset, reply.length, StandardCharsets.UTF_8)
+                                    val found = parseUdpAnnounce(payload, host) ?: continue
+                                    callback.onDeviceFound(found.copy(network = wifi))
+                                } catch (_: SocketTimeoutException) {
+                                    // Keep listening for other publishers during this probe window.
+                                }
+                            }
+                        }
+                    } catch (_: IOException) {
+                        // The Wi-Fi network might have changed since this socket was opened.
+                    } finally {
+                        synchronized(udpDiscoveryLock) {
+                            if (udpDiscoverySocket === socket) udpDiscoverySocket = null
+                        }
                     }
                 }
 
-                val deadlineMs = System.currentTimeMillis() + UDP_DISCOVERY_WINDOW_MS
-                val buffer = ByteArray(512)
-                while (udpDiscoveryRunning.get() &&
-                    !socket.isClosed &&
-                    System.currentTimeMillis() < deadlineMs
-                ) {
-                    val reply = DatagramPacket(buffer, buffer.size)
+                val remaining = deadline - SystemClock.elapsedRealtime()
+                if (remaining > 0 && discoveryGeneration == generation) {
                     try {
-                        socket.receive(reply)
-                        val host = reply.address?.hostAddress ?: continue
-                        val payload = String(reply.data, 0, reply.length, StandardCharsets.UTF_8)
-                        val device = parseUdpAnnounce(payload, host) ?: continue
-                        emitDiscoveredDevice(device, callback)
-                    } catch (_: SocketTimeoutException) {
-                        // Pencere bitene kadar dinlemeye devam et.
+                        Thread.sleep(remaining)
+                    } catch (_: InterruptedException) {
+                        return@execute
                     }
                 }
             }
-            stopUdpDiscovery()
         }
     }
 
-    private fun stopUdpDiscovery() {
-        udpDiscoveryRunning.set(false)
-        val socket = udpDiscoverySocket
-        udpDiscoverySocket = null
-        if (socket != null) {
-            runCatching { socket.close() }
-        }
+    private fun wifiDiscoveryNetwork(): Network? {
+        val manager = appContext.getSystemService(ConnectivityManager::class.java) ?: return null
+        fun isWifi(network: Network) =
+            manager.getNetworkCapabilities(network)?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
+
+        return manager.activeNetwork?.takeIf(::isWifi)
+            ?: @Suppress("DEPRECATION") manager.allNetworks.firstOrNull(::isWifi)
     }
 
     private fun emitDiscoveredDevice(device: DiscoveredDevice, callback: DiscoveryCallback) {
@@ -432,16 +468,19 @@ class ClosedNetworkTransport(context: Context) {
         }
     }
 
-    private fun collectBroadcastAddresses(): List<InetAddress> {
+    private fun collectBroadcastAddresses(network: Network?): List<InetAddress> {
         val addresses = linkedSetOf<InetAddress>()
         runCatching {
             addresses.add(InetAddress.getByName("255.255.255.255"))
         }
         runCatching {
+            val wifiInterface = network?.let {
+                appContext.getSystemService(ConnectivityManager::class.java)?.getLinkProperties(it)?.interfaceName
+            }
             val interfaces = NetworkInterface.getNetworkInterfaces()
             while (interfaces.hasMoreElements()) {
                 val nif = interfaces.nextElement()
-                if (!nif.isUp || nif.isLoopback) continue
+                if (!nif.isUp || nif.isLoopback || (wifiInterface != null && nif.name != wifiInterface)) continue
                 for (ifAddr in nif.interfaceAddresses) {
                     val broadcast = ifAddr.broadcast
                     if (broadcast is Inet4Address) {
