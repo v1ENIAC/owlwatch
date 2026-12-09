@@ -4,7 +4,6 @@ import android.annotation.SuppressLint
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.PowerManager
 import android.provider.Settings
@@ -37,15 +36,12 @@ object OemBatteryHelper {
         return launchSafely(context, Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS))
     }
 
-    /**
-     * Üretici ailesine (Xiaomi MIUI/HyperOS, Samsung One UI, Infinix XOS) özel arka plan /
-     * otomatik başlatma / pil kısıtlama ayar intent'ini döndürür.
-     * Hiçbir OEM ekranı çözümlenemezse standart Uygulama Ayrıntıları ekranına düşer.
-     */
-    fun createOemPowerSettingsIntent(context: Context, oemFamily: OemFamily): Intent {
-        val candidates = buildOemCandidateIntents(context, oemFamily)
-        return candidates.firstOrNull { isResolvable(context, it) }
-            ?: createAppDetailsIntent(context)
+    /** Opens the manufacturer's battery settings, including on devices with package visibility filtering. */
+    fun launchOemPowerSettings(context: Context, oemFamily: OemFamily): Boolean {
+        for (intent in buildOemCandidateIntents(context, oemFamily)) {
+            if (runCatching { context.startActivity(intent) }.isSuccess) return true
+        }
+        return runCatching { context.startActivity(createAppDetailsIntent(context)) }.isSuccess
     }
 
     /**
@@ -59,24 +55,16 @@ object OemBatteryHelper {
     /**
      * Üreticiye özel aday intent listesini öncelik sırasıyla üretir.
      */
-    fun buildOemCandidateIntents(context: Context, oemFamily: OemFamily): List<Intent> =
+    private fun buildOemCandidateIntents(context: Context, oemFamily: OemFamily): List<Intent> =
         when (oemFamily) {
             OemFamily.XIAOMI -> listOf(
-                componentIntent(
-                    pkg = "com.miui.securitycenter",
-                    cls = "com.miui.permcenter.autostart.AutoStartManagementActivity"
-                ),
                 componentIntent(
                     pkg = "com.miui.powerkeeper",
                     cls = "com.miui.powerkeeper.ui.HiddenAppsConfigActivity"
                 ).apply {
                     putExtra("package_name", context.packageName)
                     putExtra("package_label", context.applicationInfo.loadLabel(context.packageManager).toString())
-                },
-                componentIntent(
-                    pkg = "com.miui.securitycenter",
-                    cls = "com.miui.powercenter.PowerSettings"
-                ),
+                }
             )
 
             OemFamily.SAMSUNG -> listOf(
@@ -119,17 +107,6 @@ object OemBatteryHelper {
 
             OemFamily.OTHER -> emptyList()
         }
-
-    /**
-     * Verilen intent'in cihazda güvenli biçimde çözümlenip çözümlenemeyeceğini kontrol eder.
-     */
-    fun isResolvable(context: Context, intent: Intent): Boolean {
-        val pm = context.packageManager
-        return runCatching {
-            intent.resolveActivity(pm) != null ||
-                pm.resolveActivity(intent, PackageManager.MATCH_DEFAULT_ONLY) != null
-        }.getOrDefault(false)
-    }
 
     /**
      * Verilen intent'i güvenli biçimde başlatır; hata durumunda App Details fallback'ini dener.

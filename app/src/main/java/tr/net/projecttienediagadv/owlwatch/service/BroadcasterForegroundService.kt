@@ -61,14 +61,6 @@ class BroadcasterForegroundService : Service() {
     private var keepAliveThread: Thread? = null
     private var latestStartId = 0
 
-    private val renewPowerLocks = object : Runnable {
-        override fun run() {
-            if (session == null) return
-            powerManager.refreshLocksIfNeeded()
-            mainHandler.postDelayed(this, LOCK_REFRESH_INTERVAL_MS)
-        }
-    }
-
     @Volatile
     private var wifiNetwork: Network? = null
 
@@ -135,11 +127,10 @@ class BroadcasterForegroundService : Service() {
                 }
             )
             session = startedSession
-            if (!powerManager.acquirePartialWakeLock()) {
+            if (!powerManager.acquireBroadcastLocks(keepWifi = mode != BroadcastMode.BLUETOOTH)) {
                 Log.w(TAG, "CPU wake lock could not be acquired")
             }
             powerManager.startMonitoring { _, _, _ -> }
-            mainHandler.postDelayed(renewPowerLocks, LOCK_REFRESH_INTERVAL_MS)
             batteryMonitor.start { telemetry ->
                 mainHandler.post {
                     if (session === startedSession) {
@@ -168,30 +159,64 @@ class BroadcasterForegroundService : Service() {
             .build()
         val callback = object : ConnectivityManager.NetworkCallback() {
             private var lastLink: Pair<Network, List<Inet4Address>>? = null
+            private val blockedNetworks = mutableSetOf<Network>()
 
             override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
                 if (session !== startedSession) return
                 val addresses = properties.linkAddresses.mapNotNull { it.address as? Inet4Address }
-                if (addresses.isEmpty()) return
+                if (addresses.isEmpty()) {
+                    clearLink(network)
+                    return
+                }
                 val link = network to addresses
                 if (link == lastLink) return
                 lastLink = link
-                wifiNetwork = network
-                startedSession.refreshDiscovery()
-                Log.d(TAG, "Wi-Fi link ready")
+                if (network !in blockedNetworks) {
+                    wifiNetwork = network
+                    startedSession.refreshDiscovery()
+                }
+                Log.i(TAG, "Broadcast Wi-Fi link has IPv4")
+            }
+
+            override fun onBlockedStatusChanged(network: Network, blocked: Boolean) {
+                if (session !== startedSession) return
+                val changed = if (blocked) blockedNetworks.add(network) else blockedNetworks.remove(network)
+                if (!changed || lastLink?.first != network) return
+
+                if (blocked) {
+                    wifiNetwork = null
+                    Log.w(TAG, "Android blocked network access for the broadcast")
+                } else {
+                    wifiNetwork = network
+                    startedSession.refreshDiscovery()
+                    Log.i(TAG, "Android restored broadcast network access")
+                }
             }
 
             override fun onLost(network: Network) {
-                if (session === startedSession && wifiNetwork == network) {
-                    wifiNetwork = null
-                    lastLink = null
-                    Log.d(TAG, "Wi-Fi link lost")
-                }
+                if (session !== startedSession) return
+                blockedNetworks.remove(network)
+                if (clearLink(network)) Log.w(TAG, "Broadcast Wi-Fi link lost")
+            }
+
+            private fun clearLink(network: Network): Boolean {
+                if (lastLink?.first != network) return false
+                lastLink = null
+                wifiNetwork = null
+                return true
             }
         }
-        runCatching { manager.registerNetworkCallback(request, callback, mainHandler) }
-            .onSuccess { wifiCallback = callback }
-            .onFailure { Log.w(TAG, "Wi-Fi callback could not be registered", it) }
+        try {
+            // Keep an actual Wi-Fi request for the listening socket. A callback alone only observes Wi-Fi.
+            manager.requestNetwork(request, callback, mainHandler)
+            wifiCallback = callback
+            Log.i(TAG, "Requested Wi-Fi for the lifetime of the broadcast")
+        } catch (error: RuntimeException) {
+            Log.w(TAG, "Could not request Wi-Fi, observing the existing link", error)
+            runCatching { manager.registerNetworkCallback(request, callback, mainHandler) }
+                .onSuccess { wifiCallback = callback }
+                .onFailure { Log.w(TAG, "Wi-Fi callback could not be registered", it) }
+        }
     }
 
     private fun startKeepAlive() {
@@ -234,7 +259,6 @@ class BroadcasterForegroundService : Service() {
     }
 
     private fun releaseBroadcast() {
-        mainHandler.removeCallbacks(renewPowerLocks)
         keepAliveThread?.interrupt()
         keepAliveThread = null
         wifiCallback?.let { callback ->
@@ -320,7 +344,6 @@ class BroadcasterForegroundService : Service() {
         private const val EXTRA_FRONT_CAMERA = "extra_front_camera"
         private const val NOTIFICATION_CHANNEL_ID = "owlwatch_broadcaster_channel"
         private const val NOTIFICATION_ID = 4101
-        private const val LOCK_REFRESH_INTERVAL_MS = 30_000L
         private const val WIFI_KEEPALIVE_INTERVAL_MS = 1_500L
         private const val WIFI_KEEPALIVE_PORT = 41892
         private val WIFI_KEEPALIVE_PAYLOAD = "OWLWATCH_KEEPALIVE".encodeToByteArray()

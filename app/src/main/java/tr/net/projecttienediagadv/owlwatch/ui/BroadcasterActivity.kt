@@ -40,6 +40,8 @@ import kotlinx.coroutines.cancel
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import tr.net.projecttienediagadv.owlwatch.R
+import tr.net.projecttienediagadv.owlwatch.core.DeviceCapabilities
+import tr.net.projecttienediagadv.owlwatch.core.DeviceCapabilities.OemFamily
 import tr.net.projecttienediagadv.owlwatch.data.BluetoothQuality
 import tr.net.projecttienediagadv.owlwatch.data.OwlwatchPreferences
 import tr.net.projecttienediagadv.owlwatch.databinding.ActivityBroadcasterBinding
@@ -679,19 +681,39 @@ class BroadcasterActivity : AppCompatActivity() {
     }
 
     private fun offerScreenOffPowerSettings() {
-        if (powerSettingsPromptShown || !preferences.screenOffStreamingEnabled ||
-            OemBatteryHelper.isIgnoringBatteryOptimizations(this)
-        ) return
+        if (powerSettingsPromptShown || !preferences.screenOffStreamingEnabled) return
+
+        val androidExempt = OemBatteryHelper.isIgnoringBatteryOptimizations(this)
+        val oem = DeviceCapabilities.resolveOemFamily(Build.MANUFACTURER, Build.BRAND)
+        val xiaomi = oem == OemFamily.XIAOMI
+        if (androidExempt && !xiaomi) return
 
         powerSettingsPromptShown = true
-        AlertDialog.Builder(this)
+        val dialog = AlertDialog.Builder(this)
             .setTitle(R.string.broadcaster_power_settings)
-            .setMessage(R.string.broadcaster_power_settings_message)
-            .setPositiveButton(R.string.broadcaster_power_settings) { _, _ ->
+            .setMessage(
+                when {
+                    androidExempt -> R.string.settings_oem_hint_xiaomi
+                    xiaomi -> R.string.broadcaster_xiaomi_power_settings_message
+                    else -> R.string.broadcaster_power_settings_message
+                }
+            )
+            .setNegativeButton(android.R.string.cancel, null)
+        if (androidExempt) {
+            dialog.setPositiveButton(R.string.broadcaster_xiaomi_power_settings) { _, _ ->
+                OemBatteryHelper.launchOemPowerSettings(this, oem)
+            }
+        } else {
+            dialog.setPositiveButton(R.string.broadcaster_power_settings) { _, _ ->
                 OemBatteryHelper.launchBatteryOptimizationSettings(this)
             }
-            .setNegativeButton(android.R.string.cancel, null)
-            .show()
+            if (xiaomi) {
+                dialog.setNeutralButton(R.string.broadcaster_xiaomi_power_settings) { _, _ ->
+                    OemBatteryHelper.launchOemPowerSettings(this, oem)
+                }
+            }
+        }
+        dialog.show()
     }
 
     private fun renderStage() {

@@ -163,28 +163,22 @@ class ThermalAndPowerManager(private val context: Context) {
         }
     }
 
-    /**
-     * Ekran kapalıyken CPU'nun uykuya geçmesini önlemek için zaman aşımı korumalı
-     * `PARTIAL_WAKE_LOCK` edinir.
-     */
+    /** Holds the locks for the user-started broadcast. The service releases them on stop. */
     @SuppressLint("WakelockTimeout")
-    fun acquirePartialWakeLock(timeoutMs: Long = DEFAULT_WAKE_LOCK_TIMEOUT_MS): Boolean {
-        val safeTimeout = timeoutMs.coerceIn(MIN_WAKE_LOCK_TIMEOUT_MS, MAX_WAKE_LOCK_TIMEOUT_MS)
-        synchronized(lock) {
-            val pm = powerManager ?: return false
-            return runCatching {
-                val wl = wakeLock ?: pm.newWakeLock(
-                    PowerManager.PARTIAL_WAKE_LOCK,
-                    WAKE_LOCK_TAG
-                ).apply {
-                    setReferenceCounted(false)
-                }.also { wakeLock = it }
+    fun acquireBroadcastLocks(keepWifi: Boolean): Boolean = synchronized(lock) {
+        val cpuLockHeld = runCatching {
+            val wl = wakeLock ?: powerManager?.newWakeLock(
+                PowerManager.PARTIAL_WAKE_LOCK,
+                WAKE_LOCK_TAG
+            )?.apply {
+                setReferenceCounted(false)
+            }?.also { wakeLock = it }
 
-                wl.acquire(safeTimeout)
-                acquireWifiLockLocked()
-                true
-            }.getOrDefault(false)
-        }
+            if (wl != null && !wl.isHeld) wl.acquire()
+            wl?.isHeld == true
+        }.getOrDefault(false)
+        if (keepWifi) acquireWifiLockLocked()
+        cpuLockHeld
     }
 
     private fun acquireWifiLockLocked() {
@@ -238,27 +232,6 @@ class ThermalAndPowerManager(private val context: Context) {
         }
     }
 
-    @SuppressLint("WakelockTimeout")
-    fun refreshLocksIfNeeded() {
-        synchronized(lock) {
-            val pm = powerManager
-            if (pm != null) {
-                runCatching {
-                    val wl = wakeLock ?: pm.newWakeLock(
-                        PowerManager.PARTIAL_WAKE_LOCK,
-                        WAKE_LOCK_TAG
-                    ).apply {
-                        setReferenceCounted(false)
-                    }.also { wakeLock = it }
-                    wl.acquire(DEFAULT_WAKE_LOCK_TIMEOUT_MS)
-                }
-            }
-            acquireWifiLockLocked()
-        }
-    }
-
-    fun isWakeLockHeld(): Boolean = synchronized(lock) { wakeLock?.isHeld == true }
-
     /**
      * Tüm termal dinleyicileri ve güç kilitlerini serbest bırakır.
      */
@@ -297,9 +270,6 @@ class ThermalAndPowerManager(private val context: Context) {
     companion object {
         const val WAKE_LOCK_TAG = "Owlwatch:BroadcasterPartialWakeLock"
         const val WIFI_LOCK_TAG = "Owlwatch:BroadcasterWifiLock"
-        const val MIN_WAKE_LOCK_TIMEOUT_MS = 30_000L
-        const val DEFAULT_WAKE_LOCK_TIMEOUT_MS = 2 * 60 * 60 * 1000L // 2 saat
-        const val MAX_WAKE_LOCK_TIMEOUT_MS = 4 * 60 * 60 * 1000L // 4 saat üst güvenlik sınırı
 
         // PowerManager.THERMAL_STATUS_* sabitlerinin saf JVM karşılıkları
         const val THERMAL_STATUS_NONE = 0

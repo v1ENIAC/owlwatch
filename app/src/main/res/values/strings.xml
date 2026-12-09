@@ -144,8 +144,10 @@
     <string name="broadcaster_status_live">Yayın aktif • %1$s</string>
     <string name="broadcaster_btn_oled_curtain">Tam Siyah Tasarruf Perdesi (OLED)</string>
     <string name="broadcaster_oled_curtain_hint">Tam siyah tasarruf perdesi aktif • Çıkmak için ekrana basılı tutun</string>
+    <string name="broadcaster_xiaomi_power_settings">Xiaomi pil ayarları</string>
+    <string name="broadcaster_xiaomi_power_settings_message">Kilitli ekranda yeni bağlantıları alabilmek için Android pil optimizasyonu muafiyetine izin verin ve Xiaomi pil ayarlarında Owlwatch için “Kısıtlama yok” seçeneğini seçin.</string>
     <string name="broadcaster_screen_off_note_title">Ekran Kapalı Yayın</string>
-    <string name="broadcaster_screen_off_note_body">Yayın başladıktan sonra ekranı kapatıp cihazı kilitleyebilirsiniz. Ön plan servisi yayını kesintisiz sürdürür; izleyici olmadığında kamera pil koruması için otomatik uykuya geçer.</string>
+    <string name="broadcaster_screen_off_note_body">Yayın başladıktan sonra ekranı kapatıp cihazı kilitleyebilirsiniz. Ön plan servisi yayını sürdürür ve izleyici yokken kare hızını düşürür.</string>
 
     <!-- TieneDiaga Panel Eşleştirme -->
     <string name="broadcaster_cloud_pair_title">TieneDiaga Panel Eşleştirme</string>
@@ -171,11 +173,11 @@
 
     <!-- Ayarlar: Pil ve Termal Optimizasyonlar -->
     <string name="settings_section_battery">Pil ve Termal Optimizasyonlar</string>
-    <string name="settings_battery_status_unrestricted">Pil optimizasyonu: Kısıtlamasız (Önerilen)</string>
+    <string name="settings_battery_status_unrestricted">Android pil optimizasyonu: Muaf</string>
     <string name="settings_battery_status_restricted">Pil optimizasyonu: Kısıtlı (Arka plan kesilebilir)</string>
     <string name="settings_btn_ignore_battery">Pil Kısıtlamasını Kaldır</string>
     <string name="settings_btn_oem_battery">Üretici Pil Ayarları (%1$s)</string>
-    <string name="settings_oem_hint_xiaomi">Xiaomi / MIUI / HyperOS: Otomatik Başlatma iznini açın ve Pil Tasarrufu ayarını \"Kısıtlama yok\" yapın.</string>
+    <string name="settings_oem_hint_xiaomi">Xiaomi / MIUI / HyperOS: Owlwatch uygulama ayarlarında Pil tasarrufu → “Kısıtlama yok” seçeneğini seçin.</string>
     <string name="settings_oem_hint_samsung">Samsung One UI: Cihaz Bakımı &gt; Pil altından Owlwatch için \"Kısıtlanmamış\" seçeneğini etkinleştirin.</string>
     <string name="settings_oem_hint_infinix">Infinix XOS: Phone Master &gt; Otomatik Başlatma ve Pil Yönetimi altından Owlwatch iznini açın.</string>
     <string name="settings_oem_hint_other">Arka plan kesintilerini önlemek için sistem pil optimizasyonundan muafiyet verin.</string>

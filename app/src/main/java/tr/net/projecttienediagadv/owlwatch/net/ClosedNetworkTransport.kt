@@ -61,7 +61,7 @@ class ClosedNetworkTransport(context: Context) {
 
     private val isRegistered = AtomicBoolean(false)
     private val isDiscovering = AtomicBoolean(false)
-    private val udpResponderRunning = AtomicBoolean(false)
+    private val udpResponder = UdpDiscoveryResponder(ioExecutor, DEFAULT_UDP_DISCOVERY_PORT)
     private val udpDiscoveryRunning = AtomicBoolean(false)
 
     @Volatile
@@ -69,9 +69,6 @@ class ClosedNetworkTransport(context: Context) {
 
     @Volatile
     private var discoveryListener: NsdManager.DiscoveryListener? = null
-
-    @Volatile
-    private var udpResponderSocket: DatagramSocket? = null
 
     @Volatile
     private var udpDiscoverySocket: DatagramSocket? = null
@@ -140,7 +137,8 @@ class ClosedNetworkTransport(context: Context) {
         }
 
         if (enableUdpFallbackResponder) {
-            startUdpResponder(sanitizedName, port, modeLabel)
+            val reply = formatUdpAnnounce(sanitizedName, port, modeLabel).toByteArray(StandardCharsets.UTF_8)
+            udpResponder.start(UDP_PROBE_PAYLOAD, reply)
         }
     }
 
@@ -148,7 +146,7 @@ class ClosedNetworkTransport(context: Context) {
      * Aktif mDNS yayıncı kaydını ve UDP keşif yanıtlayıcısını durdurur.
      */
     fun unregisterBroadcaster() {
-        stopUdpResponder()
+        udpResponder.stop()
         val manager = nsdManager
         val listener = registrationListener
         registrationListener = null
@@ -367,52 +365,6 @@ class ClosedNetworkTransport(context: Context) {
                     }
                 }
             )
-        }
-    }
-
-    private fun startUdpResponder(serviceName: String, streamPort: Int, modeLabel: String) {
-        if (!udpResponderRunning.compareAndSet(false, true)) return
-        ioExecutor.execute {
-            runCatching {
-                val socket = DatagramSocket(DEFAULT_UDP_DISCOVERY_PORT).apply {
-                    broadcast = true
-                    reuseAddress = true
-                    soTimeout = UDP_SOCKET_TIMEOUT_MS
-                }
-                udpResponderSocket = socket
-                val buffer = ByteArray(256)
-                val responseBytes = formatUdpAnnounce(serviceName, streamPort, modeLabel)
-                    .toByteArray(StandardCharsets.UTF_8)
-
-                while (udpResponderRunning.get() && !socket.isClosed) {
-                    val packet = DatagramPacket(buffer, buffer.size)
-                    try {
-                        socket.receive(packet)
-                        val msg = String(packet.data, 0, packet.length, StandardCharsets.UTF_8).trim()
-                        if (msg == UDP_PROBE_PAYLOAD) {
-                            val reply = DatagramPacket(
-                                responseBytes,
-                                responseBytes.size,
-                                packet.address,
-                                packet.port
-                            )
-                            socket.send(reply)
-                        }
-                    } catch (_: SocketTimeoutException) {
-                        // Döngü iptal bayrağını kontrol etmek için normal zaman aşımı.
-                    }
-                }
-            }
-            stopUdpResponder()
-        }
-    }
-
-    private fun stopUdpResponder() {
-        udpResponderRunning.set(false)
-        val socket = udpResponderSocket
-        udpResponderSocket = null
-        if (socket != null) {
-            runCatching { socket.close() }
         }
     }
 

@@ -214,8 +214,7 @@ class SettingsActivity : AppCompatActivity() {
             binding.btnOpenOemBatterySettings.text =
                 getString(R.string.settings_btn_oem_battery, detectedOem.name)
             binding.btnOpenOemBatterySettings.setOnClickListener {
-                val intent = OemBatteryHelper.createOemPowerSettingsIntent(this, detectedOem)
-                OemBatteryHelper.launchSafely(this, intent)
+                OemBatteryHelper.launchOemPowerSettings(this, detectedOem)
             }
         }
 
