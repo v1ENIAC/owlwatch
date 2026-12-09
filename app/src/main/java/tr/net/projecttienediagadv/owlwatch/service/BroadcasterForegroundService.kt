@@ -11,6 +11,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.ServiceInfo
 import android.net.ConnectivityManager
+import android.net.LinkAddress
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
@@ -36,10 +37,7 @@ import tr.net.projecttienediagadv.owlwatch.power.ThermalAndPowerManager
 import tr.net.projecttienediagadv.owlwatch.ui.BroadcasterActivity
 import tr.net.projecttienediagadv.owlwatch.ui.MainActivity.BroadcastMode
 import tr.net.projecttienediagadv.owlwatch.ui.SettingsActivity
-import java.net.DatagramPacket
-import java.net.DatagramSocket
 import java.net.Inet4Address
-import java.net.InetAddress
 
 /** The user-started service owns the broadcast even when its screen is gone. */
 class BroadcasterForegroundService : Service() {
@@ -59,11 +57,7 @@ class BroadcasterForegroundService : Service() {
     private val batteryMonitor by lazy { BatteryTelemetryMonitor(applicationContext, powerManager) }
     private var session: BroadcastSession? = null
     private var wifiCallback: ConnectivityManager.NetworkCallback? = null
-    private var keepAliveThread: Thread? = null
     private var latestStartId = 0
-
-    @Volatile
-    private var wifiNetwork: Network? = null
 
     override fun onBind(intent: Intent?): IBinder? = null
 
@@ -119,6 +113,9 @@ class BroadcasterForegroundService : Service() {
                 onViewersChanged = { viewers ->
                     mainHandler.post {
                         if (session === startedSession && viewers != state.value.viewers) {
+                            if (mode == BroadcastMode.CLOSED_NETWORK) {
+                                powerManager.setWifiPerformanceEnabled(viewers.isNotEmpty())
+                            }
                             mutableState.value = state.value.copy(viewers = viewers)
                             getSystemService(NotificationManager::class.java)
                                 ?.notify(NOTIFICATION_ID, buildNotification(state.value))
@@ -139,9 +136,10 @@ class BroadcasterForegroundService : Service() {
                 }
             )
             session = startedSession
-            if (!powerManager.acquireBroadcastLocks(keepWifi = mode != BroadcastMode.BLUETOOTH)) {
+            if (!powerManager.acquireBroadcastLocks(keepMulticast = mode == BroadcastMode.CLOSED_NETWORK)) {
                 Log.w(TAG, "CPU wake lock could not be acquired")
             }
+            if (mode == BroadcastMode.REMOTE) powerManager.setWifiPerformanceEnabled(true)
             powerManager.startMonitoring { _, _, _ -> }
             batteryMonitor.start { telemetry ->
                 mainHandler.post {
@@ -154,7 +152,6 @@ class BroadcasterForegroundService : Service() {
             startedSession.start()
             if (mode != BroadcastMode.BLUETOOTH) {
                 watchWifi(startedSession)
-                startKeepAlive()
             }
             Log.i(TAG, "Started ${mode.name}; battery optimization exemption: ${OemBatteryHelper.isIgnoringBatteryOptimizations(this)}")
         } catch (error: Exception) {
@@ -170,12 +167,12 @@ class BroadcasterForegroundService : Service() {
             .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
             .build()
         val callback = object : ConnectivityManager.NetworkCallback() {
-            private var lastLink: Pair<Network, List<Inet4Address>>? = null
+            private var lastLink: Pair<Network, Set<LinkAddress>>? = null
             private val blockedNetworks = mutableSetOf<Network>()
 
             override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
                 if (session !== startedSession) return
-                val addresses = properties.linkAddresses.mapNotNull { it.address as? Inet4Address }
+                val addresses = properties.linkAddresses.filter { it.address is Inet4Address }.toSet()
                 if (addresses.isEmpty()) {
                     clearLink(network)
                     return
@@ -184,8 +181,7 @@ class BroadcasterForegroundService : Service() {
                 if (link == lastLink) return
                 lastLink = link
                 if (network !in blockedNetworks) {
-                    wifiNetwork = network
-                    startedSession.refreshDiscovery()
+                    startedSession.onWifiRestored()
                 }
                 Log.i(TAG, "Broadcast Wi-Fi link has IPv4")
             }
@@ -196,11 +192,9 @@ class BroadcasterForegroundService : Service() {
                 if (!changed || lastLink?.first != network) return
 
                 if (blocked) {
-                    wifiNetwork = null
                     Log.w(TAG, "Android blocked network access for the broadcast")
                 } else {
-                    wifiNetwork = network
-                    startedSession.refreshDiscovery()
+                    startedSession.onWifiRestored()
                     Log.i(TAG, "Android restored broadcast network access")
                 }
             }
@@ -214,7 +208,6 @@ class BroadcasterForegroundService : Service() {
             private fun clearLink(network: Network): Boolean {
                 if (lastLink?.first != network) return false
                 lastLink = null
-                wifiNetwork = null
                 return true
             }
         }
@@ -231,38 +224,6 @@ class BroadcasterForegroundService : Service() {
         }
     }
 
-    private fun startKeepAlive() {
-        keepAliveThread = Thread({
-            var tick = 0
-            while (!Thread.currentThread().isInterrupted) {
-                try {
-                    Thread.sleep(WIFI_KEEPALIVE_INTERVAL_MS)
-                    tick++
-                    val network = wifiNetwork ?: continue
-                    val gateway = connectivityManager?.getLinkProperties(network)?.routes
-                        ?.firstOrNull { it.isDefaultRoute && it.gateway is Inet4Address }
-                        ?.gateway
-                    val target = gateway ?: InetAddress.getByName("255.255.255.255")
-                    DatagramSocket().use { socket ->
-                        if (gateway == null) socket.broadcast = true
-                        network.bindSocket(socket)
-                        val packet = DatagramPacket(
-                            WIFI_KEEPALIVE_PAYLOAD, WIFI_KEEPALIVE_PAYLOAD.size, target, WIFI_KEEPALIVE_PORT
-                        )
-                        socket.send(packet)
-                    }
-                } catch (_: InterruptedException) {
-                    break
-                } catch (error: Exception) {
-                    if (tick % 20 == 1) Log.d(TAG, "Wi-Fi keep-alive could not be sent", error)
-                }
-            }
-        }, "OwlwatchWifiKeepalive").apply {
-            isDaemon = true
-            start()
-        }
-    }
-
     private fun stopBroadcast(message: String? = null) {
         releaseBroadcast()
         mutableState.value = State(status = message)
@@ -271,13 +232,10 @@ class BroadcasterForegroundService : Service() {
     }
 
     private fun releaseBroadcast() {
-        keepAliveThread?.interrupt()
-        keepAliveThread = null
         wifiCallback?.let { callback ->
             runCatching { connectivityManager?.unregisterNetworkCallback(callback) }
         }
         wifiCallback = null
-        wifiNetwork = null
         val activeSession = session ?: return
         session = null
         try {
@@ -357,9 +315,6 @@ class BroadcasterForegroundService : Service() {
         private const val EXTRA_FRONT_CAMERA = "extra_front_camera"
         private const val NOTIFICATION_CHANNEL_ID = "owlwatch_broadcaster_channel"
         private const val NOTIFICATION_ID = 4101
-        private const val WIFI_KEEPALIVE_INTERVAL_MS = 1_500L
-        private const val WIFI_KEEPALIVE_PORT = 41892
-        private val WIFI_KEEPALIVE_PAYLOAD = "OWLWATCH_KEEPALIVE".encodeToByteArray()
 
         private val mutableState = MutableStateFlow(State())
         val state: StateFlow<State> = mutableState.asStateFlow()

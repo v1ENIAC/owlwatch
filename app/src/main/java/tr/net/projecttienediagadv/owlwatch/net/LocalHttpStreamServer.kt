@@ -11,7 +11,6 @@ import java.net.URLDecoder
 import java.nio.charset.StandardCharsets
 import java.security.MessageDigest
 import java.util.Locale
-import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.ExecutorService
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
@@ -52,10 +51,12 @@ class LocalHttpStreamServer(
 
     private val running = AtomicBoolean(false)
     private val seqCounter = AtomicLong(0L)
+    private val listenerLock = Any()
+    private val clientSockets = mutableSetOf<Socket>()
     private val frameLock = Object()
     private data class ViewerSlot(val ip: String, val lastSeenMs: Long)
 
-    private val activeViewers = ConcurrentHashMap<String, ViewerSlot>()
+    private val activeViewers = mutableMapOf<String, ViewerSlot>()
 
     @Volatile
     private var activeViewerCountCache: Int = 0
@@ -63,11 +64,10 @@ class LocalHttpStreamServer(
     @Volatile
     private var activePort: Int = ClosedNetworkTransport.DEFAULT_STREAM_PORT
 
-    @Volatile
     private var lastReportedViewers: List<String> = emptyList()
 
     @Volatile
-    private var lastViewerPruneMs: Long = 0L
+    private var lastViewerPruneMs: Long = viewerTimeMs()
 
     @Volatile
     private var activePin: String = ""
@@ -84,7 +84,6 @@ class LocalHttpStreamServer(
     private var fpsWindowStartMs: Long = 0L
     private var fpsWindowFrames: Int = 0
 
-    @Volatile
     private var serverSocket: ServerSocket? = null
 
     @Volatile
@@ -121,71 +120,55 @@ class LocalHttpStreamServer(
         currentFps = 0.0
         fpsWindowStartMs = System.currentTimeMillis()
         fpsWindowFrames = 0
-        activeViewers.clear()
-        activeViewerCountCache = 0
-        lastReportedViewers = emptyList()
+        lastViewerPruneMs = viewerTimeMs()
 
         val initialSocket = try {
-            ServerSocket().apply {
-                reuseAddress = true
-                receiveBufferSize = 65536
-                bind(InetSocketAddress(port))
-            }
+            openListener()
         } catch (err: Exception) {
             listener?.onError("Yerel akış sunucusu port $port üzerinde açılamadı: ${err.message}")
             return
         }
 
-        serverSocket = initialSocket
         val executor = Executors.newCachedThreadPool()
-        workerExecutor = executor
-        running.set(true)
+        synchronized(listenerLock) {
+            serverSocket = initialSocket
+            workerExecutor = executor
+            running.set(true)
+        }
 
         val thread = Thread({
-            var currentServer = initialSocket
-            while (running.get()) {
-                try {
-                    if (currentServer.isClosed) {
-                        try {
-                            Thread.sleep(300L)
-                        } catch (_: InterruptedException) {
-                            break
-                        }
-                        if (!running.get()) break
-                        val rebound = ServerSocket().apply {
-                            reuseAddress = true
-                            receiveBufferSize = 65536
-                            bind(InetSocketAddress(activePort))
-                        }
-                        serverSocket = rebound
-                        currentServer = rebound
+            while (workerExecutor === executor) {
+                val currentServer = try {
+                    synchronized(listenerLock) {
+                        if (workerExecutor !== executor) return@Thread
+                        serverSocket ?: openListener().also { serverSocket = it }
                     }
-                    val client = currentServer.accept()
-                    executor.execute { handleClient(client) }
                 } catch (err: Exception) {
-                    if (!running.get()) break
-                    if (currentServer.isClosed) {
+                    listener?.onError("Sunucu yeniden bağlama hatası: ${err.message}")
+                    try {
+                        Thread.sleep(LISTENER_RETRY_MS)
+                    } catch (_: InterruptedException) {
+                        break
+                    }
+                    continue
+                }
+                try {
+                    handleAcceptedClient(currentServer, currentServer.accept(), executor)
+                } catch (err: Exception) {
+                    val failed = synchronized(listenerLock) {
+                        if (serverSocket !== currentServer) false
+                        else {
+                            closeListenerLocked()
+                            true
+                        }
+                    }
+                    if (failed && workerExecutor === executor) {
+                        listener?.onError("Bağlantı kabul hatası: ${err.message}")
                         try {
-                            Thread.sleep(300L)
+                            Thread.sleep(LISTENER_RETRY_MS)
                         } catch (_: InterruptedException) {
                             break
                         }
-                        if (!running.get()) break
-                        val rebound = runCatching {
-                            ServerSocket().apply {
-                                reuseAddress = true
-                                receiveBufferSize = 65536
-                                bind(InetSocketAddress(activePort))
-                            }
-                        }.getOrNull()
-                        if (rebound != null) {
-                            serverSocket = rebound
-                            currentServer = rebound
-                        } else {
-                            listener?.onError("Sunucu yeniden bağlama hatası: ${err.message}")
-                        }
-                    } else {
-                        listener?.onError("Bağlantı kabul hatası: ${err.message}")
                     }
                 }
             }
@@ -195,6 +178,63 @@ class LocalHttpStreamServer(
         }
         acceptThread = thread
     }
+
+    /** Interrupt accept so the server binds a fresh socket after Wi-Fi recovers. */
+    internal fun reopenListener() = synchronized(listenerLock) {
+        if (running.get()) {
+            closeListenerLocked()
+            closeClientsLocked()
+        }
+    }
+
+    private fun handleAcceptedClient(server: ServerSocket, client: Socket, executor: ExecutorService) {
+        synchronized(listenerLock) {
+            if (serverSocket !== server) {
+                client.close()
+                return
+            }
+            clientSockets.add(client)
+            executor.execute {
+                try {
+                    handleClient(client)
+                } finally {
+                    synchronized(listenerLock) { clientSockets.remove(client) }
+                }
+            }
+        }
+    }
+
+    private fun openListener(): ServerSocket {
+        val socket = ServerSocket()
+        try {
+            socket.reuseAddress = true
+            socket.receiveBufferSize = 65_536
+            socket.bind(InetSocketAddress(activePort))
+            return socket
+        } catch (error: Exception) {
+            runCatching { socket.close() }
+            throw error
+        }
+    }
+
+    private fun closeListenerLocked() {
+        runCatching { serverSocket?.close() }
+        serverSocket = null
+    }
+
+    private fun closeClientsLocked() {
+        clientSockets.forEach { client -> runCatching { client.close() } }
+        clientSockets.clear()
+    }
+
+    internal fun clearFrame() = synchronized(frameLock) {
+        latestFrame = null
+        currentFps = 0.0
+        fpsWindowFrames = 0
+        fpsWindowStartMs = System.currentTimeMillis()
+    }
+
+    internal fun expireViewers() = pruneAndNotifyViewers()
 
     /**
      * Yeni yakalanan JPEG karesini yayınlar ve long-poll bekleyen tüm izleyicileri anında uyandırır.
@@ -233,9 +273,10 @@ class LocalHttpStreamServer(
             frameLock.notifyAll()
         }
 
-        if (nowMs - lastViewerPruneMs >= VIEWER_PRUNE_INTERVAL_MS) {
-            lastViewerPruneMs = nowMs
-            pruneAndNotifyViewers(nowMs)
+        val viewerTimeMs = viewerTimeMs()
+        if (viewerTimeMs - lastViewerPruneMs >= VIEWER_PRUNE_INTERVAL_MS) {
+            lastViewerPruneMs = viewerTimeMs
+            pruneAndNotifyViewers()
         }
     }
 
@@ -243,36 +284,26 @@ class LocalHttpStreamServer(
      * Sunucuyu, aktif soketleri ve bekleyen izleyicileri temiz biçimde durdurur.
      */
     fun stop() {
-        if (!running.getAndSet(false)) {
-            runCatching { serverSocket?.close() }
-            serverSocket = null
-            return
+        val exec = synchronized(listenerLock) {
+            running.set(false)
+            closeListenerLocked()
+            closeClientsLocked()
+            workerExecutor.also { workerExecutor = null }
         }
 
         synchronized(frameLock) {
             frameLock.notifyAll()
         }
 
-        val socket = serverSocket
-        serverSocket = null
-        if (socket != null) {
-            runCatching { socket.close() }
-        }
-
         acceptThread?.interrupt()
         acceptThread = null
-
-        val exec = workerExecutor
-        workerExecutor = null
         exec?.shutdownNow()
 
-        activeViewers.clear()
-        activeViewerCountCache = 0
-        if (lastReportedViewers.isNotEmpty()) {
-            lastReportedViewers = emptyList()
-            listener?.onViewersChanged(emptyList())
+        synchronized(activeViewers) {
+            activeViewers.clear()
+            notifyViewersLocked()
         }
-        latestFrame = null
+        clearFrame()
     }
 
     private fun handleClient(client: Socket) {
@@ -459,8 +490,10 @@ class LocalHttpStreamServer(
         val command = parseCommandJson(body)
         return when (command) {
             is Command.Disconnect -> {
-                activeViewers.remove(viewerId)
-                pruneAndNotifyViewers(System.currentTimeMillis())
+                synchronized(activeViewers) {
+                    activeViewers.remove(viewerId)
+                    notifyViewersLocked()
+                }
                 writeJsonResponse(output, 200, "OK", """{"ok":true}""", keepAlive = false)
                 true
             }
@@ -479,32 +512,39 @@ class LocalHttpStreamServer(
     }
 
     private fun tryAcquireOrRefreshViewer(viewerId: String, ip: String): Boolean {
-        val nowMs = System.currentTimeMillis()
         synchronized(activeViewers) {
-            val cutoff = nowMs - VIEWER_EXPIRY_MS
-            activeViewers.entries.removeIf { it.value.lastSeenMs < cutoff }
+            if (!running.get()) return false
+            val nowMs = viewerTimeMs()
+            removeExpiredViewersLocked(nowMs)
             if (!activeViewers.containsKey(viewerId) && activeViewers.size >= MAX_CONCURRENT_VIEWERS) {
                 return false
             }
             activeViewers[viewerId] = ViewerSlot(ip = ip, lastSeenMs = nowMs)
-            activeViewerCountCache = activeViewers.size
+            notifyViewersLocked()
         }
-        pruneAndNotifyViewers(nowMs)
         return true
     }
 
-    private fun pruneAndNotifyViewers(nowMs: Long) {
-        val currentList = synchronized(activeViewers) {
-            val cutoff = nowMs - VIEWER_EXPIRY_MS
-            activeViewers.entries.removeIf { it.value.lastSeenMs < cutoff }
-            activeViewerCountCache = activeViewers.size
-            activeViewers.values.map { it.ip }.sorted()
-        }
+    private fun pruneAndNotifyViewers() = synchronized(activeViewers) {
+        removeExpiredViewersLocked(viewerTimeMs())
+        notifyViewersLocked()
+    }
+
+    private fun removeExpiredViewersLocked(nowMs: Long) {
+        val cutoff = nowMs - VIEWER_EXPIRY_MS
+        activeViewers.entries.removeIf { it.value.lastSeenMs < cutoff }
+    }
+
+    private fun notifyViewersLocked() {
+        activeViewerCountCache = activeViewers.size
+        val currentList = activeViewers.values.map { it.ip }.sorted()
         if (currentList != lastReportedViewers) {
             lastReportedViewers = currentList
             listener?.onViewersChanged(currentList)
         }
     }
+
+    private fun viewerTimeMs(): Long = System.nanoTime() / 1_000_000L
 
     private fun writeJsonResponse(
         output: OutputStream,
@@ -557,6 +597,7 @@ class LocalHttpStreamServer(
         const val MAX_CONCURRENT_VIEWERS = 5
         private const val VIEWER_EXPIRY_MS = 15_000L
         private const val VIEWER_PRUNE_INTERVAL_MS = 2_000L
+        private const val LISTENER_RETRY_MS = 500L
         private const val MAX_HEADERS = 48
         private const val MAX_LINE_BYTES = 2048
         private const val MAX_COMMAND_BODY_BYTES = 512

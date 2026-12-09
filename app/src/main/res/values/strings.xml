@@ -204,7 +204,7 @@
     <string name="settings_thermal_throttle_desc">Cihaz ısındığında çözünürlük ve kare hızını otomatik düşürür.</string>
     <string name="settings_idle_sleep_label">Boşta Beklemeye Geçiş Süresi</string>
     <string name="settings_idle_sleep_value">%1$d sn</string>
-    <string name="settings_idle_sleep_desc">Yerel yayında izleyici yokken bu süre sonunda kare hızı düşer. Yeni izleyiciler bağlanmaya devam edebilir.</string>
+    <string name="settings_idle_sleep_desc">Son izleyici ayrıldıktan sonra kamera bu süre dolunca kapanır. Yeni bir izleyici bağlanınca kamera yeniden açılır.</string>
 
     <!-- Ayarlar: Görüntü İyileştirme -->
     <string name="settings_section_enhancement">Görüntü İyileştirme (İzleyici)</string>

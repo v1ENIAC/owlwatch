@@ -13,6 +13,7 @@ import java.net.HttpURLConnection
 import java.net.InetAddress
 import java.net.Proxy
 import java.net.ServerSocket
+import java.net.Socket
 import java.net.URL
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.Executors
@@ -129,11 +130,82 @@ class LanBroadcastIdentityTest {
         }
     }
 
-    private fun frameStatus(port: Int, id: String?, password: String = "4816"): Int {
-        val connection = URL("http://127.0.0.1:$port/frame").openConnection(Proxy.NO_PROXY) as HttpURLConnection
+    @Test
+    fun authorizedLongPollRequestsCaptureBeforeTheFirstFrameExists() {
+        val port = ServerSocket(0).use { it.localPort }
+        val demand = CountDownLatch(1)
+        val server = LocalHttpStreamServer(object : LocalHttpStreamServer.Listener {
+            override fun onViewersChanged(viewerIps: List<String>) {
+                if (viewerIps.isNotEmpty()) demand.countDown()
+            }
+        })
+        val executor = Executors.newSingleThreadExecutor()
+        try {
+            server.start(port, "4816", broadcastId = "12345")
+            assertEquals(401, frameStatus(port, id = "12345", password = "wrong"))
+            assertEquals(1L, demand.count)
+
+            val response = executor.submit<Int> { frameStatus(port, id = "12345", waitForFrame = true) }
+            assertTrue(demand.await(2, TimeUnit.SECONDS))
+            assertEquals(1, server.getActiveViewerCount())
+            server.publishFrame(JPEG, 80, false, null, false, "sd")
+            assertEquals(200, response.get(3, TimeUnit.SECONDS))
+        } finally {
+            server.stop()
+            executor.shutdownNow()
+        }
+    }
+
+    @Test
+    fun listenerReopensOnTheSamePortWithTheSameIdAfterWifiRecovery() {
+        val port = ServerSocket(0).use { it.localPort }
+        val server = LocalHttpStreamServer()
+        try {
+            server.start(port, "4816", broadcastId = "12345")
+            server.publishFrame(JPEG, 80, false, null, false, "sd")
+            assertEquals(200, frameStatus(port, id = "12345"))
+            server.clearFrame()
+
+            Socket("127.0.0.1", port).use { socket ->
+                socket.soTimeout = 2_000
+                socket.getOutputStream().write("GET /frame HTTP/1.1\r\nX-Owl-Pin: 4816\r\n\r\n".toByteArray())
+                val reader = socket.getInputStream().bufferedReader()
+                assertEquals("HTTP/1.1 204 No Content", reader.readLine())
+                while (!reader.readLine().isNullOrEmpty()) Unit
+
+                server.reopenListener()
+                assertEquals(-1, reader.read())
+            }
+
+            val deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(4)
+            var status: Int? = null
+            while (status == null && System.nanoTime() < deadline) {
+                status = try {
+                    frameStatus(port, id = "12345")
+                } catch (_: java.net.ConnectException) {
+                    Thread.sleep(20)
+                    null
+                }
+            }
+            assertEquals(204, status)
+            server.publishFrame(JPEG, 80, false, null, false, "sd")
+            assertEquals(200, frameStatus(port, id = "12345"))
+        } finally {
+            server.stop()
+        }
+    }
+
+    private fun frameStatus(
+        port: Int,
+        id: String?,
+        password: String = "4816",
+        waitForFrame: Boolean = false
+    ): Int {
+        val query = if (waitForFrame) "?wait=1" else ""
+        val connection = URL("http://127.0.0.1:$port/frame$query").openConnection(Proxy.NO_PROXY) as HttpURLConnection
         try {
             connection.connectTimeout = 2_000
-            connection.readTimeout = 2_000
+            connection.readTimeout = 3_000
             connection.setRequestProperty("Connection", "close")
             if (id != null) {
                 connection.setRequestProperty(LanBroadcastIdentity.ID_HEADER, id)

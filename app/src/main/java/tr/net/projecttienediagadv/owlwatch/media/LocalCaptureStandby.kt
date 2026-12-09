@@ -1,16 +1,16 @@
 package tr.net.projecttienediagadv.owlwatch.media
 
-/** Keeps a local camera ready with fewer JPEG frames while no viewer is connected. */
+/** Gives a viewer time to reconnect before releasing an open local camera. */
 internal class LocalCaptureStandby(private val idleTimeoutMs: Long) {
     private var idleSinceMs: Long? = null
 
-    fun captureIntervalMs(nowMs: Long, hasViewers: Boolean): Long? {
-        if (hasViewers) {
+    fun closeDelayMs(nowMs: Long, hasDemand: Boolean): Long? {
+        if (hasDemand) {
             idleSinceMs = null
             return null
         }
 
         val idleStart = idleSinceMs ?: nowMs.also { idleSinceMs = it }
-        return if (nowMs - idleStart >= idleTimeoutMs) 1_000L else 250L
+        return (idleTimeoutMs - (nowMs - idleStart)).coerceAtLeast(0L)
     }
 }

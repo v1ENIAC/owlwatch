@@ -66,7 +66,6 @@ class CloudFrameBroadcaster(
     private val lastRttMs = AtomicLong(0L)
     private val lock = Any()
     private val preferences = OwlwatchPreferences(context.applicationContext)
-    private var localStandby = LocalCaptureStandby(preferences.idleSleepSeconds * 1_000L)
 
     @Volatile
     private var flashEnabled: Boolean = false
@@ -129,7 +128,6 @@ class CloudFrameBroadcaster(
         activeToken = normalizedToken
         activeLocalFrameSink = localFrameSink
         activeHasConsumers = hasActiveConsumers
-        localStandby = LocalCaptureStandby(preferences.idleSleepSeconds * 1_000L)
         activeSpec = resolveQualitySpec(initialPreset)
         activeUseFrontCamera = useFrontCamera
         flashEnabled = false
@@ -234,11 +232,13 @@ class CloudFrameBroadcaster(
                 cameraId,
                 object : CameraDevice.StateCallback() {
                     override fun onOpened(camera: CameraDevice) {
-                        if (!running.get()) {
-                            runCatching { camera.close() }
-                            return
+                        synchronized(lock) {
+                            if (!running.get()) {
+                                runCatching { camera.close() }
+                                return
+                            }
+                            cameraDevice = camera
                         }
-                        synchronized(lock) { cameraDevice = camera }
                         configureSessionLocked(camera, manager, cameraId, handler)
                     }
 
@@ -283,6 +283,7 @@ class CloudFrameBroadcaster(
         val chosenSize = chooseBestYuvSize(manager, cameraId, spec.width, spec.height)
 
         synchronized(lock) {
+            if (!running.get() || cameraDevice !== camera) return
             runCatching { captureSession?.close() }
             captureSession = null
             runCatching { imageReader?.close() }
@@ -298,7 +299,7 @@ class CloudFrameBroadcaster(
                 try {
                     val nowMs = SystemClock.elapsedRealtime()
                     val prevMs = lastCapturedAtMs.get()
-                    val effectiveCaptureIntervalMs = computeEffectiveCaptureIntervalMs(nowMs)
+                    val effectiveCaptureIntervalMs = computeEffectiveCaptureIntervalMs()
                     if (latestYuvFrame.get() == null && (nowMs - prevMs) >= effectiveCaptureIntervalMs) {
                         val slot = nv21PoolIdx
                         val nv21 = yuv420888ToNv21(image, nv21Pool[slot])
@@ -320,17 +321,24 @@ class CloudFrameBroadcaster(
                     listOf(reader.surface),
                     object : CameraCaptureSession.StateCallback() {
                         override fun onConfigured(session: CameraCaptureSession) {
-                            if (!running.get()) {
-                                runCatching { session.close() }
-                                return
+                            synchronized(lock) {
+                                if (!running.get() || imageReader !== reader) {
+                                    runCatching { session.close() }
+                                    return
+                                }
+                                captureSession = session
+                                applyRepeatingRequest(camera, session, reader, handler)
                             }
-                            synchronized(lock) { captureSession = session }
-                            applyRepeatingRequest(camera, session, reader, handler)
                         }
 
                         override fun onConfigureFailed(session: CameraCaptureSession) {
-                            listener.onError("Kamera yakalama oturumu yapılandırılamadı.", fatal = true)
-                            stop()
+                            session.close()
+                            synchronized(lock) {
+                                if (running.get() && imageReader === reader) {
+                                    listener.onError("Kamera yakalama oturumu yapılandırılamadı.", fatal = true)
+                                    stop()
+                                }
+                            }
                         }
                     },
                     handler
@@ -361,6 +369,11 @@ class CloudFrameBroadcaster(
                 }
             }
             session.setRepeatingRequest(builder.build(), null, handler)
+        }.onFailure { error ->
+            if (running.get()) {
+                listener.onError("Kamera kare üretmeye başlayamadı: ${error.message}", fatal = true)
+                stop()
+            }
         }
     }
 
@@ -404,9 +417,10 @@ class CloudFrameBroadcaster(
     }
 
     private fun startUploadWorkers() {
-        val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-        uploadScope = scope
         synchronized(lock) {
+            if (!running.get()) return
+            val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+            uploadScope = scope
             uploadJobs.clear()
             if (activeToken.isNotBlank()) {
                 repeat(UPLOAD_WORKER_COUNT) {
@@ -424,11 +438,8 @@ class CloudFrameBroadcaster(
         }
     }
 
-    private fun computeEffectiveCaptureIntervalMs(nowMs: Long): Long {
-        val consumersCheck = activeHasConsumers
-        if (activeToken.isEmpty() && consumersCheck != null) {
-            localStandby.captureIntervalMs(nowMs, hasViewers = consumersCheck())?.let { return it }
-        }
+    private fun computeEffectiveCaptureIntervalMs(): Long {
+        if (activeToken.isEmpty() && activeHasConsumers?.invoke() == false) return 250L
         if (preferences.fpsLimitUnlocked) {
             return UNLIMITED_CAPTURE_INTERVAL_MS
         }

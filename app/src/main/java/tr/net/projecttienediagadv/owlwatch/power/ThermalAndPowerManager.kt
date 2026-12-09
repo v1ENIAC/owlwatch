@@ -165,7 +165,7 @@ class ThermalAndPowerManager(private val context: Context) {
 
     /** Holds the locks for the user-started broadcast. The service releases them on stop. */
     @SuppressLint("WakelockTimeout")
-    fun acquireBroadcastLocks(keepWifi: Boolean): Boolean = synchronized(lock) {
+    fun acquireBroadcastLocks(keepMulticast: Boolean): Boolean = synchronized(lock) {
         val cpuLockHeld = runCatching {
             val wl = wakeLock ?: powerManager?.newWakeLock(
                 PowerManager.PARTIAL_WAKE_LOCK,
@@ -177,8 +177,18 @@ class ThermalAndPowerManager(private val context: Context) {
             if (wl != null && !wl.isHeld) wl.acquire()
             wl?.isHeld == true
         }.getOrDefault(false)
-        if (keepWifi) acquireWifiLockLocked()
+        if (keepMulticast) acquireMulticastLockLocked()
         cpuLockHeld
+    }
+
+    fun setWifiPerformanceEnabled(enabled: Boolean) {
+        synchronized(lock) {
+            if (enabled) {
+                acquireWifiLockLocked()
+            } else {
+                releaseWifiLockLocked()
+            }
+        }
     }
 
     private fun acquireWifiLockLocked() {
@@ -196,6 +206,17 @@ class ThermalAndPowerManager(private val context: Context) {
                 lockToUse.acquire()
             }
         }
+    }
+
+    private fun releaseWifiLockLocked() {
+        wifiLock?.let { heldLock ->
+            if (heldLock.isHeld) runCatching { heldLock.release() }
+        }
+        wifiLock = null
+    }
+
+    private fun acquireMulticastLockLocked() {
+        val wm = wifiManager ?: return
         runCatching {
             val existingMulticast = multicastLock
             val mcastToUse = existingMulticast ?: wm.createMulticastLock("Owlwatch:BroadcasterMulticastLock").apply {
@@ -218,11 +239,7 @@ class ThermalAndPowerManager(private val context: Context) {
             }
             wakeLock = null
 
-            val wfl = wifiLock
-            if (wfl != null && wfl.isHeld) {
-                runCatching { wfl.release() }
-            }
-            wifiLock = null
+            releaseWifiLockLocked()
 
             val mcl = multicastLock
             if (mcl != null && mcl.isHeld) {

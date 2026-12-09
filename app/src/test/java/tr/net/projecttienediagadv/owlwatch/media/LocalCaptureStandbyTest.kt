@@ -6,12 +6,15 @@ import org.junit.Test
 
 class LocalCaptureStandbyTest {
     @Test
-    fun firstViewerAfterStandbyImmediatelyRestoresNormalCapturePacing() {
+    fun firstViewerAfterStandbyCancelsCloseAndGetsAFreshIdleWindow() {
         val standby = LocalCaptureStandby(idleTimeoutMs = 60_000)
 
-        assertEquals(250L, standby.captureIntervalMs(nowMs = 1_000, hasViewers = false))
-        assertEquals(1_000L, standby.captureIntervalMs(nowMs = 61_000, hasViewers = false))
-        assertNull(standby.captureIntervalMs(nowMs = 61_001, hasViewers = true))
-        assertEquals(250L, standby.captureIntervalMs(nowMs = 62_000, hasViewers = false))
+        assertNull(standby.closeDelayMs(nowMs = 0, hasDemand = true))
+        assertEquals(60_000L, standby.closeDelayMs(nowMs = 1_000, hasDemand = false))
+        assertEquals(1L, standby.closeDelayMs(nowMs = 60_999, hasDemand = false))
+        assertEquals(0L, standby.closeDelayMs(nowMs = 61_000, hasDemand = false))
+        assertEquals(0L, standby.closeDelayMs(nowMs = 18_001_000, hasDemand = false))
+        assertNull(standby.closeDelayMs(nowMs = 18_001_001, hasDemand = true))
+        assertEquals(60_000L, standby.closeDelayMs(nowMs = 18_002_000, hasDemand = false))
     }
 }
